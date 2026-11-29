@@ -44,3 +44,34 @@ Concept: `notes/` Module 1, Chunk 2 (camera projection).
 **Done when:** `pytest` passes, and the saved image shows a line starting near the bottom centre and narrowing up toward the horizon along the road.
 
 **Expected imperfection:** the real camera is slightly tilted relative to the road, so the line may sit a little off. That is fixed with the camera calibration in the labels step; note how far off it is.
+
+---
+
+## Step 2: Labels from recorded poses
+
+Concept: `notes/` Module 1, Chunk 3 (turning GPS positions into training answers).
+
+Why: every frame needs a correct answer to learn from. The car's real next 3 seconds, taken from its recorded poses, is that answer, and it costs nothing to label.
+
+### Data
+
+Each comma2k19 segment folder has `global_pose/`: `frame_times` (seconds), `frame_positions` (N x 3, metres, Earth-centred frame) and `frame_orientations` (N x 4 quaternions, the device's orientation in that frame). Video runs at 20 frames per second.
+
+### Files
+
+- `src/pathnet/labels.py`
+  - `quat_to_rotation(q)`: quaternion to 3 x 3 rotation matrix (device to Earth frame). The comma2k19 repo's `utils/orientation.py` shows its quaternion convention; match it.
+  - `future_path(positions, orientations, i, horizon_s=3.0, n_points=30, fps=20)`: for frame `i`, take the positions 0.1 s, 0.2 s ... 3.0 s ahead, subtract the position at `i` (shift), rotate by the inverse of the orientation at `i` (rotate), return 30 x 3 points in the device frame (x forward, y right, z down).
+  - `valid_frames(n_frames, horizon_s=3.0, fps=20)`: indices with a complete 3 s future (skip the last 60 frames).
+  - `segment_labels(segment_dir)`: labels for every valid frame of a segment, saved as one `.npz` next to the data (never committed).
+- `tests/test_labels.py` (write first, synthetic data only)
+  - Identity orientation, car moving straight along +x at 10 m/s: labels are (1, 0, 0), (2, 0, 0) ... (30, 0, 0).
+  - Same motion, car rotated 90 degrees to face another axis: labels still come out as straight ahead.
+  - The worked example: facing north, a point 5 m north and 2 m east gives x = 5, y = 2.
+  - A car driving a gentle circle produces labels that curve consistently to one side.
+  - `valid_frames` drops exactly the last 60 frames of a 1200-frame segment.
+- `scripts/draw_labels.py`
+  - For 3 segments of chunk 1, including one with a clear curve, draw the true future path (green, on the road: add the camera height to z) on 3 frames each. Save `outputs/step2_*.png`.
+  - Print how far the green line's start sits from the image centre column. If the camera is turned or tilted relative to the car, check whether comma2k19 includes calibration (roll, pitch, yaw) and apply it in `geometry.py`; otherwise record the measured offset in this file.
+
+**Done when:** `pytest` passes, and in the saved images the green line follows the lane the car actually drove, including through the curve.
