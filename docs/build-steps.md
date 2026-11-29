@@ -75,3 +75,10 @@ Each comma2k19 segment folder has `global_pose/`: `frame_times` (seconds), `fram
   - Print how far the green line's start sits from the image centre column. If the camera is turned or tilted relative to the car, check whether comma2k19 includes calibration (roll, pitch, yaw) and apply it in `geometry.py`; otherwise record the measured offset in this file.
 
 **Done when:** `pytest` passes, and in the saved images the green line follows the lane the car actually drove, including through the curve.
+
+### Measured (chunk 1)
+
+- comma2k19 has no separate camera calibration. It does not need one for labels: the recorded poses are of the camera itself (README: "global poses of camera", axes forward, right, down), so labels are already in the camera's own frame, tilt included. No change to `geometry.py`.
+- Direction of travel as seen by the camera (median over 25,383 moving, near-straight frames, first 0.5 s of each path): **yaw +0.6°** (motion appears slightly right) and **pitch +3.6°** (motion appears to go up, i.e. the camera points about 3.6° down).
+- Consequence: the "keep driving straight" baseline must go straight along the direction of travel, not along the camera's x axis. At 90 m, 3.6° is about 5.7 m of error.
+- Small approximation: `draw_labels.py` puts the road 1.22 m along the camera's z axis, which is 3.6° off true vertical (about 8 cm error), invisible in the images.
