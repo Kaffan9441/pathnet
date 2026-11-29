@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Data and outputs (large, never committed)
+data/*
+!data/.gitkeep
+runs/
+checkpoints/
+outputs/
+*.zip
+*.hevc
+*.mp4
+*.onnx
+*.engine
+*.pt
+*.pth
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
