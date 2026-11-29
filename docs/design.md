@@ -8,7 +8,7 @@ A resume project aimed at Tesla Autopilot roles. Shows the core skills of a came
 ## Goals (v1)
 1. Predict the car's path for the next 3 s from front-camera video alone.
 2. Beat a "keep driving straight at current speed" baseline on held-out drives, by a reported margin.
-3. Run end-to-end (decode, preprocess, model, draw) at 20+ FPS (under 50 ms per frame) on an RTX 3060.
+3. Run end-to-end (decode, preprocess, model, draw) at 20+ FPS (under 50 ms per frame) on an RTX 3060 Ti.
 4. Automatically surface the worst-predicted clips and break error down by situation.
 5. A demo video: dashcam footage, predicted paths (with confidence) vs actual path, live FPS counter.
 
@@ -23,13 +23,15 @@ A resume project aimed at Tesla Autopilot roles. Shows the core skills of a came
 - A demo that hides failures; the worst clips are part of the story.
 
 ## Constraints
-- Hardware: RTX 3060 (12 GB) for training and inference; Macs for reading and writing.
+- Hardware: RTX 3060 Ti (8 GB) for training and inference; Macs for reading and writing.
+- Setup: Ubuntu 24.04 in WSL2 on Windows (11 GB RAM for WSL); code and data live in the Linux filesystem, not /mnt/c.
+- 8 GB of GPU memory limits batch size and image size; plan on mixed precision and modest input resolution.
 - Data: comma2k19 (33 h of highway driving, 2019 one-minute segments, ~10 GB chunks, MIT license). v1 uses chunk 1, more if time allows.
 - Two days, solo, AI writes most code; Affan must understand and be able to explain every part.
 
 ## Approaches considered
 - **A. Single-frame regressor predicting one path.** Simplest; fits easily. Too close to a class project.
-- **B. Temporal multi-hypothesis model + real-time export + failure mining (chosen).** Adds the four features Tesla cares about while staying trainable on one 3060 in hours.
+- **B. Temporal multi-hypothesis model + real-time export + failure mining (chosen).** Adds the four features Tesla cares about while staying trainable on one 3060 Ti in hours.
 - **C. Simulator closed-loop driving (CARLA).** Most impressive, but needs a different data and training setup; not a 2-day job. Becomes v3.
 
 ## Design

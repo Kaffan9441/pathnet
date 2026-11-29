@@ -4,9 +4,9 @@ One step at a time. Each step: learn the concept (see `notes/`), write the tests
 
 ---
 
-## Step 0: Set up the RTX 3060 machine
+## Step 0: Set up the RTX 3060 Ti machine
 
-1. Update the NVIDIA driver (GeForce Experience or nvidia.com). Check with `nvidia-smi`; it should list the RTX 3060.
+1. Update the NVIDIA driver (GeForce Experience or nvidia.com). Check with `nvidia-smi`; it should list the RTX 3060 Ti.
 2. Install Git, Python 3.11 and [uv](https://docs.astral.sh/uv/).
 3. Clone the repo: `git clone https://github.com/Kaffan9441/pathnet && cd pathnet`
 4. Create the environment and install PyTorch with CUDA (pick the command for your CUDA version at pytorch.org), plus: `numpy opencv-python av pytest`.
@@ -15,7 +15,7 @@ One step at a time. Each step: learn the concept (see `notes/`), write the tests
    import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))
    ```
 
-**Done when:** that prints `True NVIDIA GeForce RTX 3060`.
+**Done when:** that prints `True NVIDIA GeForce RTX 3060 Ti`.
 
 ---
 

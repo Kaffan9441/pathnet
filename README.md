@@ -11,7 +11,7 @@
 | **Self-supervised labels** | Training answers come from where the recorded car actually drove next (fused GNSS/IMU poses). No hand labelling. |
 | **Temporal model** | Sees ~1 s of video, not a single photo, so it understands motion. |
 | **Multiple paths + confidence** | Predicts several possible paths and how likely each is, instead of one averaged (and possibly dangerous) answer. |
-| **Real time** | TensorRT FP16 on an RTX 3060, timed end to end against a 50 ms (20 FPS) budget. |
+| **Real time** | TensorRT FP16 on an RTX 3060 Ti (8 GB), timed end to end against a 50 ms (20 FPS) budget. |
 | **Failure mining** | Automatically finds the worst-predicted clips and breaks error down by situation (curves, speed). |
 
 Every result is measured on drives the model never trained on, and compared against a "keep driving straight at current speed" baseline.
@@ -21,6 +21,15 @@ Every result is measured on drives the model never trained on, and compared agai
 - Data: [comma2k19](https://github.com/commaai/comma2k19), 33 hours of **highway** driving in California. v1 claims highway path prediction, nothing more.
 - Not a driving system. Nothing here controls a vehicle.
 
+## Setup
+
+Built on Ubuntu 24.04 in WSL2 with an RTX 3060 Ti (8 GB), using [uv](https://docs.astral.sh/uv/) and Python 3.11:
+
+```bash
+uv sync          # Python 3.11, PyTorch (CUDA 13.0) and dependencies
+uv run pytest
+```
+
 ## Repo layout
 
 ```
@@ -29,6 +38,7 @@ docs/build-steps.md   the build, one step at a time
 notes/                one-page study notes for each concept
 src/pathnet/          the code
 tests/                tests (written before the code they check)
+scripts/              runnable scripts (e.g. draw_path.py)
 data/                 local datasets (not committed)
 ```
 
