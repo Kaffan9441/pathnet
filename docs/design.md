@@ -36,7 +36,7 @@ A resume project aimed at Tesla Autopilot roles. Shows the core skills of a came
 
 ## Design
 - **Labels (self-supervised):** for each frame at time t, take the car's recorded global poses for t..t+3 s, transform into the camera frame at t, resample to 30 points. No human labels.
-- **Splits:** by drive (segment), never by frame, so test drives are unseen.
+- **Splits:** by whole drive (route, e.g. `b0c9d2329ad1606b|2018-07-27--06-50-48`), never by segment or frame. All one-minute segments of a drive go to the same split: neighbouring segments share road, weather, light and traffic, so splitting a drive across train and test would leak and inflate the test score.
 - **Input:** last ~1 s of frames (e.g. 5 frames at 5 Hz), resized and normalized.
 - **Model:** pretrained image backbone (e.g. EfficientNet/RegNet class) per frame, temporal fusion (small GRU or 1D conv), head outputting K=3–5 paths (30 x,y points each) + K confidences. Interface is swappable.
 - **Loss:** winner-takes-all on the closest path (L1/L2) + cross-entropy on which path was closest.

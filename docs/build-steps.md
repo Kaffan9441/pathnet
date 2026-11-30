@@ -82,3 +82,32 @@ Each comma2k19 segment folder has `global_pose/`: `frame_times` (seconds), `fram
 - Direction of travel as seen by the camera (median over 25,383 moving, near-straight frames, first 0.5 s of each path): **yaw +0.6°** (motion appears slightly right) and **pitch +3.6°** (motion appears to go up, i.e. the camera points about 3.6° down).
 - Consequence: the "keep driving straight" baseline must go straight along the direction of travel, not along the camera's x axis. At 90 m, 3.6° is about 5.7 m of error.
 - Small approximation: `draw_labels.py` puts the road 1.22 m along the camera's z axis, which is 3.6° off true vertical (about 8 cm error), invisible in the images.
+
+---
+
+## Step 3A: Preprocessing cache
+
+Why: decoding HEVC video is slow (the whole 1164 x 874 frame must be rebuilt from compressed data). Training reads every frame many times, so we decode each segment once, keep only the road band at a small size, and save it as a plain array that loads instantly. Step 3B (drive split + PyTorch loader) builds on this.
+
+### Crop and size (single source: `src/pathnet/preprocess.py`)
+
+| Constant | Value | Meaning |
+| --- | --- | --- |
+| `CROP_TOP`, `CROP_BOTTOM` | 200, 712 | rows kept (512 rows; horizon is near v = 380) |
+| `CROP_LEFT`, `CROP_RIGHT` | 70, 1094 | columns kept (1024 columns, centred on cx = 582) |
+| `OUT_W`, `OUT_H` | 256, 128 | saved size: the 1024 x 512 band shrunk 4x in each direction |
+
+To draw a path on a cached frame: project with `geometry.project` as before, then `u_crop = (u - 70) / 4`, `v_crop = (v - 200) / 4` (`preprocess.full_to_crop`).
+
+### Files
+
+- `src/pathnet/preprocess.py`
+  - `crop_resize(frame)`: 874 x 1164 x 3 RGB uint8 -> 128 x 256 x 3 RGB uint8.
+  - `cache_is_valid(segment_dir)`: the `.npy` exists, loads with `mmap_mode="r"`, is uint8 with shape (len(frame_times), 128, 256, 3).
+  - `preprocess_segment(segment_dir)`: skip if the cache is valid; otherwise decode `video.hevc` once (PyAV), crop+resize each frame, and save `frames_256x128.npy` (N x 128 x 256 x 3) next to the segment in `~/data`. If the decoded frame count differs from `len(frame_times)`, log it and save nothing. Writes to a temporary file and renames it at the end, so an interrupted run never leaves a half-written cache that looks valid.
+- `scripts/preprocess_chunk.py`: all segments of a chunk, several in parallel, keeping RAM under ~8 GB. Resumable: rerun to finish.
+- `tests/test_preprocess.py` (synthetic data, write first): crop/resize shape and dtype, crop box content, frame-count mismatch is skipped, skip-if-done.
+
+Never in git, never under `/mnt/c`.
+
+**Done when:** `pytest` passes, all chunk 1 segments are cached (or listed as skipped with a reason), and `outputs/step3a_crops.png` shows crops from 3 drives including the night curve.
