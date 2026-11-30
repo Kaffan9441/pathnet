@@ -16,6 +16,20 @@
 
 Every result is measured on drives the model never trained on, and compared against a "keep driving straight at current speed" baseline.
 
+## Progress
+
+**Training labels from real driving.** For every frame, the path the car actually drove over the next 3 s (green) is computed from its recorded GPS/IMU poses and projected into the camera. These are the answers the model learns from. Below: the sharpest curve in chunk 1, at night.
+
+![True future path through a night-time curve](docs/images/step2_curve_f0655.jpg)
+
+Nine frames from three drives (curve, highway, slow traffic):
+
+![True future paths on nine frames](docs/images/step2_grid.jpg)
+
+**Camera projection check.** A straight 3–30 m path drawn with the camera model, before any real labels:
+
+![Straight path projected onto a frame](docs/images/step1_straight_path.jpg)
+
 ## Scope, honestly
 
 - Data: [comma2k19](https://github.com/commaai/comma2k19), 33 hours of **highway** driving in California. v1 claims highway path prediction, nothing more.
@@ -35,6 +49,7 @@ uv run pytest
 ```
 docs/design.md        v1 design: goals, non-goals, approach
 docs/build-steps.md   the build, one step at a time
+docs/images/          selected result images
 src/pathnet/          the code
 tests/                tests (written before the code they check)
 scripts/              runnable scripts (e.g. draw_path.py)
