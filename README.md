@@ -35,7 +35,6 @@ uv run pytest
 ```
 docs/design.md        v1 design: goals, non-goals, approach
 docs/build-steps.md   the build, one step at a time
-notes/                one-page study notes for each concept
 src/pathnet/          the code
 tests/                tests (written before the code they check)
 scripts/              runnable scripts (e.g. draw_path.py)

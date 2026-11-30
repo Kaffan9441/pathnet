@@ -32,3 +32,6 @@ Thumbs.db
 
 # Secrets
 .env
+
+# Personal study notes (kept locally, not committed)
+notes/
