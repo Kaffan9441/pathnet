@@ -176,25 +176,30 @@ def restore_random_state(state: dict[str, torch.Tensor]) -> None:
         torch.cuda.set_rng_state(state["cuda"])
 
 
-def fit_micro_batch(model, scaler, batch, device) -> int:
-    """Largest piece of a batch that fits in GPU memory, found by trying.
+def step_options(config: TrainConfig) -> dict:
+    """How this run treats every batch. The memory trial must use the same, or it measures a lighter job."""
+    return {"flip": config.flip, "speed_weight": config.speed_weight, "strong_augment": config.augment == "strong"}
+
+
+def fit_micro_batch(model, scaler, batch, device, **options) -> int:
+    """Largest piece of a batch that fits in GPU memory, found by trying a real step.
 
     Leaves no trace: random state and BatchNorm averages are put back, so a resumed run (which
     tries again) stays identical to one that never stopped.
     """
     before = random_state(device), {k: v.clone() for k, v in model.named_buffers()}
-    size = _try_sizes(model, scaler, batch, device)
+    size = _try_sizes(model, scaler, batch, device, options)
     restore_random_state(before[0])
     for k, v in model.named_buffers():
         v.copy_(before[1][k])
     return size
 
 
-def _try_sizes(model, scaler, batch, device) -> int:
+def _try_sizes(model, scaler, batch, device, options) -> int:
     size = len(batch["path"])
     while True:
         try:
-            step(model, scaler, batch, device, size)
+            step(model, scaler, batch, device, size, **options)
             break
         except torch.OutOfMemoryError:
             if size == 1:
@@ -319,11 +324,10 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
         for i, batch in enumerate(loader):
             waited += time.time() - tick
             if micro_batch is None:
-                micro_batch = fit_micro_batch(model, scaler, batch, device)
+                micro_batch = fit_micro_batch(model, scaler, batch, device, **step_options(config))
                 log.info("batch of %d in pieces of %d", config.batch_size, micro_batch)
             temperature = temperature_at((epoch * len(loader) + i) / total_steps, config.anneal_from)
-            parts = step(model, scaler, batch, device, micro_batch, temperature=temperature, flip=config.flip,
-                         speed_weight=config.speed_weight, strong_augment=config.augment == "strong")
+            parts = step(model, scaler, batch, device, micro_batch, temperature=temperature, **step_options(config))
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             scaler.step(optimizer)

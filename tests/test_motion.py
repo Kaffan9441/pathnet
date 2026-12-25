@@ -168,3 +168,13 @@ def test_a_stopped_run_continues_exactly_as_if_it_never_stopped(tmp_path, monkey
     for part in ("model", "average"):
         for k, v in whole[part].items():
             torch.testing.assert_close(resumed[part][k], v, atol=0, rtol=0, msg=k)
+
+
+def test_memory_trial_uses_the_settings_of_the_run(monkeypatch):
+    config = TrainConfig(model=PAIRS, flip=True, augment="strong", speed_weight=0.7)
+    seen = []
+    monkeypatch.setattr(training, "step", lambda *args, **options: seen.append((args[4], options)))
+    model = PathNet(PAIRS, pretrained=False)
+    size = training.fit_micro_batch(model, None, {"path": torch.zeros(8, 30, 2)}, torch.device("cpu"),
+                                    **training.step_options(config))
+    assert size == 8 and seen == [(8, {"flip": True, "speed_weight": 0.7, "strong_augment": True})]
