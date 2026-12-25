@@ -14,7 +14,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from pathnet.model import BACKBONES, ModelConfig
-from pathnet.splits import load_manifest
+from pathnet.splits import load_manifest, save_manifest
 from pathnet.training import TrainConfig, train
 
 DEFAULT_SPLIT = Path(__file__).parents[1] / "splits/chunks1-3.json"
@@ -48,7 +48,9 @@ def main() -> None:
         samples_per_epoch=args.samples_per_epoch, batch_size=args.batch_size, lr=args.lr, workers=args.workers,
         anneal_from=args.anneal_from, flip=args.flip)
     (out / "config.json").write_text(json.dumps(asdict(config), indent=2) + "\n")
-    best = train(config, args.data.expanduser(), load_manifest(args.split), out)
+    split = load_manifest(args.split)
+    save_manifest(out / "split.json", split)  # so evaluation knows what this run has seen
+    best = train(config, args.data.expanduser(), split, out)
     logging.info("best checkpoint: %s", best)
 
 

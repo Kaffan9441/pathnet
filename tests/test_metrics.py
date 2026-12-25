@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from pathnet.ego_mlp import fit_and_predict, rotate
-from pathnet.evaluation import claim_test_split
+from pathnet.evaluation import check_test_unused
 from pathnet.metrics import along_and_sideways, by_distance, curvature, path_errors, pick, safest_choice, slices
 
 T = np.arange(1, 31) * 0.1
@@ -86,11 +86,13 @@ def test_ego_mlp_learns_constant_speed_driving():
     history = np.stack([np.repeat(speed[:, None], 4, 1), np.zeros((3000, 4))], axis=-1)
     truth = np.stack([speed[:, None] * T, np.zeros((3000, 30))], axis=-1)
     none = np.zeros(3000)
-    out = fit_and_predict(history[:2500], truth[:2500], none[:2500], history[2500:], none[2500:], steps=400, batch=512)
+    out = fit_and_predict(history[:2500], truth[:2500], none[:2500], history[2500:], none[2500:], steps=400, batch=256)
     assert np.linalg.norm(out - truth[2500:], axis=-1).mean() < 1.0
 
 
-def test_the_test_split_can_be_used_once(tmp_path):
-    claim_test_split(tmp_path / "used.json", "v1")
-    with pytest.raises(SystemExit, match="already used"):
-        claim_test_split(tmp_path / "used.json", "v2")
+def test_the_test_split_can_be_scored_once(tmp_path):
+    record = tmp_path / "test_x.json"
+    check_test_unused(record)
+    record.write_text("{}")
+    with pytest.raises(SystemExit, match="already scored"):
+        check_test_unused(record)

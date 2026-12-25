@@ -8,6 +8,7 @@ import torch
 
 import pathnet.training as training
 from pathnet.dataset import EpochSampler, PathDataset
+from pathnet.evaluation import evaluate, markdown
 from pathnet.loss import path_loss
 from pathnet.model import BACKBONES, ModelConfig, PathNet
 from pathnet.preprocess import CACHE_NAME, OUT_H, OUT_W
@@ -233,6 +234,19 @@ def test_mirroring_flips_image_and_path_together():
 def test_speed_watch_warns_on_a_sharp_drop_only():
     watch = training.SpeedWatch()
     assert [watch.update(r) for r in (50, 200, 150, 60, 190)] == [False, False, False, True, False]
+
+
+def test_evaluation_scores_model_and_baselines_on_the_same_examples(tiny):
+    best = tiny("run", epochs=1)
+    split = {"drives": {"train": ["car|a"], "val": ["car|b"]}, "typical_speed_mps": 10.0,
+             "cars": {"car": {"travel_yaw_deg": 0.0, "travel_pitch_deg": 0.0}}}
+    report, raw = evaluate(split, "val", tiny.root, {"run": best}, every=4, workers=0, ego_steps=20)
+    moving = {method: rows["all moving"]["n"] for method, rows in report["errors_m"].items()}
+    assert set(moving.values()) == {report["moving_examples"]} and len(moving) == 7
+    assert report["errors_m"]["straight_known_speed"]["all moving"]["ade"] < 0.01  # the fake car goes straight
+    assert report["share_on_road_not_in_training"] == 0.0  # both fake drives use the same road
+    assert len(raw["run"]["paths"]) == report["examples"]
+    assert "0% of the moving examples" in markdown(report)
 
 
 def _tiny_backbone(weights=None):
