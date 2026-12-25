@@ -9,6 +9,7 @@ import torch
 from pathnet.baseline import baselines
 from pathnet.dataset import PathDataset
 from pathnet.ego_mlp import fit_and_predict
+from pathnet.live import pair_gap_of
 from pathnet.metrics import MOVING, by_distance, path_errors, pick, slices, summarize, table
 from pathnet.splits import car_of, road_overlap
 from pathnet.training import load_model, make_loader, predict
@@ -58,7 +59,9 @@ def evaluate(split: dict, side: str, data_root: Path, checkpoints: dict[str, Pat
     methods, raw, choice = {}, {}, {}
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     for run, checkpoint in checkpoints.items():
-        paths, scores = predict(load_model(checkpoint, device), make_loader(data, batch_size, workers), device)
+        model = load_model(checkpoint, device)
+        data.pair_gap = pair_gap_of(model.config)
+        paths, scores = predict(model, make_loader(data, batch_size, workers), device)
         picked = pick(paths, scores, truth)
         methods |= {f"{run}: most confident": picked["most_confident"], f"{run}: safest": picked["safest"],
                     f"{run}: best of K (needs the answer)": picked["best_of_k"]}

@@ -8,9 +8,14 @@ from pathnet.preprocess import OUT_H, OUT_W
 from pathnet.samples import HISTORY
 
 
-def fake_model(use_speed=False):
+KINDS = [{}, {"use_speed": True}]
+if "pair_gap" in ModelConfig.__dataclass_fields__:
+    KINDS.append({"pair_gap": 2, "speed_head": True})
+
+
+def fake_model(**options):
     torch.manual_seed(0)
-    model = PathNet(ModelConfig(n_paths=3, use_speed=use_speed), pretrained=False).eval()
+    model = PathNet(ModelConfig(n_paths=3, **options), pretrained=False).eval()
     # A fresh network barely reacts to its input; scale it up so that mistakes would show.
     with torch.no_grad():
         model.encoder.out[1].weight.mul_(30)
@@ -23,12 +28,15 @@ def video():
     return np.random.default_rng(0).integers(0, 255, (20, OUT_H, OUT_W, 3), dtype=np.uint8)
 
 
-def test_live_answer_equals_the_training_time_model(video):
-    model = fake_model()
+@pytest.mark.parametrize("options", KINDS[:1] + KINDS[2:])
+def test_live_answer_equals_the_training_time_model(video, options):
+    model, gap = fake_model(**options), options.get("pair_gap", 0)
+    window = np.stack([video[18 - back] for back in HISTORY])
+    if gap:
+        window = np.concatenate([window, np.stack([video[18 - back - gap] for back in HISTORY])], axis=-1)
     with torch.inference_mode():
-        window = torch.from_numpy(np.stack([video[18 - back] for back in HISTORY]))[None]
-        paths, scores = model(window)
-    live = LivePredictor(TorchEngine(model, half=False))
+        paths, scores = model(torch.from_numpy(window)[None])
+    live = LivePredictor(TorchEngine(model, half=False), gap)
     for n, frame in enumerate(video[:19]):
         live.push(frame)
         out = live.predict()
@@ -39,20 +47,33 @@ def test_live_answer_equals_the_training_time_model(video):
     assert live.predict() is None
 
 
-@pytest.mark.parametrize("use_speed", [False, True])
-def test_exported_files_give_the_same_answer(video, tmp_path, use_speed):
+def test_first_frames_are_paired_with_the_first_one():
+    seen = []
+
+    class Spy:
+        def encode(self, image):
+            seen.append(image[0, 0].tolist())
+
+    live = LivePredictor(Spy(), pair_gap=2)
+    for n in range(5):
+        live.push(np.full((1, 1, 1), n))
+    assert seen == [[0, 0], [1, 0], [2, 0], [3, 1], [4, 2]]
+
+
+@pytest.mark.parametrize("options", KINDS)
+def test_exported_files_give_the_same_answer(video, tmp_path, options):
     pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
-    model = fake_model(use_speed)
+    model = fake_model(**options)
     files = export_onnx(model, tmp_path)
     assert set(files) == {"encoder_fp32", "encoder_fp16", "head_fp32", "head_fp16"}
     assert files["encoder_fp16"].stat().st_size < 0.6 * files["encoder_fp32"].stat().st_size
 
     def answer(engine):
-        live = LivePredictor(engine)
+        live = LivePredictor(engine, options.get("pair_gap", 0))
         for frame in video[:17]:
             live.push(frame)
-        return live.predict(speed=12.0 if use_speed else None)
+        return live.predict(speed=12.0 if "use_speed" in options else None)
 
     reference = answer(TorchEngine(model, half=False))
     for precision, tolerance in [("fp32", 1e-3), ("fp16", 0.05)]:  # metres

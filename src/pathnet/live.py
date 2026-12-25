@@ -47,8 +47,13 @@ class HeadExport(torch.nn.Module):
         return paths, scores.softmax(dim=-1)
 
 
+def pair_gap_of(config) -> int:
+    """Models that compare close frame pairs have a pair_gap setting; the others do not."""
+    return getattr(config, "pair_gap", 0)
+
+
 def as_image(frame: np.ndarray) -> np.ndarray:
-    """Cropped RGB frame (H x W x 3, uint8) -> 1 x 3 x H x W, float32, still 0-255."""
+    """Cropped RGB frame or pair (H x W x 3 or 6, uint8) -> 1 x 3 or 6 x H x W, float32, still 0-255."""
     return frame.transpose(2, 0, 1)[None].astype(np.float32)
 
 
@@ -183,18 +188,26 @@ def make_engine(kind: str, model: PathNet, folder: Path, precision: str = "fp16"
 
 
 class LivePredictor:
-    """Feed frames in order; returns (paths K x 30 x 2, scores K) once 0.8 s have been seen."""
+    """Feed frames in order; returns (paths K x 30 x 2, scores K) once 0.8 s have been seen.
 
-    def __init__(self, engine):
-        self.engine = engine
+    pair_gap: for models that see each frame together with the one pair_gap frames earlier.
+    Earlier frames are remembered here, so each pair still goes through the encoder only once.
+    """
+
+    def __init__(self, engine, pair_gap: int = 0):
+        self.engine, self.pair_gap = engine, pair_gap
         self.reset()
 
     def reset(self) -> None:
         """Forget the past. Call this when the video jumps to another place."""
         self.features = deque(maxlen=max(HISTORY) + 1)
+        self.crops = deque(maxlen=self.pair_gap + 1)
 
     def push(self, crop: np.ndarray) -> None:
-        self.features.append(self.engine.encode(crop))
+        self.crops.append(crop)
+        # Until pair_gap frames have passed, crops[0] is the first frame, as in training.
+        image = np.concatenate([crop, self.crops[0]], axis=-1) if self.pair_gap else crop
+        self.features.append(self.engine.encode(image))
 
     def predict(self, speed: float | None = None):
         if len(self.features) < self.features.maxlen:
@@ -215,7 +228,7 @@ def export_onnx(model: PathNet, folder: Path) -> dict[str, Path]:
             copy.half()
         head_inputs = [torch.zeros(1, len(HISTORY), config.feature_dim)] + ([torch.zeros(1)] if config.use_speed else [])
         jobs = {
-            "encoder": (EncoderExport(copy), (torch.zeros(1, 3, OUT_H, OUT_W),), ["image"], ["feature"]),
+            "encoder": (EncoderExport(copy), (torch.zeros(1, 6 if pair_gap_of(config) else 3, OUT_H, OUT_W),), ["image"], ["feature"]),
             "head": (HeadExport(copy), tuple(head_inputs), ["features", "speed"][:len(head_inputs)], ["paths", "scores"]),
         }
         for part, (module, inputs, names, outputs) in jobs.items():

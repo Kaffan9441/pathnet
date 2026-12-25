@@ -11,7 +11,7 @@ HALF_WIDTH = 0.9  # metres; the chosen path is drawn as wide as the car
 
 def _pixels(xy: np.ndarray, pitch_deg: float) -> np.ndarray:
     uv, ok = project(device_to_camera(path_on_road(xy, pitch_deg)))
-    ok &= xy[:, 0] > 2.5  # closer road is below the bottom of the picture
+    ok &= xy[:, 0] > 4.5  # closer road is hidden behind the bonnet
     return np.round(np.clip(uv[ok], -5000, 5000)).astype(np.int32)
 
 
