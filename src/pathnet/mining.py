@@ -1,5 +1,7 @@
 """Find the moments where the model is most wrong, and say in what way."""
 
+from datetime import datetime, timedelta
+
 import numpy as np
 
 from pathnet.labels import FPS
@@ -7,7 +9,12 @@ from pathnet.metrics import CURVE_BINS, MOVING, SPEED_BINS, curvature, path_erro
 
 APART_S = 15.0  # two failures closer than this in the same drive are one failure
 SEGMENT_S = 60.0
-DARK = 55  # average brightness (0-255) of the cached crop below which we call it dark
+
+
+def time_of_day(drive: str, minute: int, frame: int) -> str:
+    """Local clock time, from the start time in the drive's name. (Brightness calls lit streets at night daylight.)"""
+    start = datetime.strptime(drive.split("|")[-1], "%Y-%m-%d--%H-%M-%S")
+    return (start + timedelta(seconds=minute * SEGMENT_S + frame / FPS)).strftime("%H:%M")
 
 
 def moments(error: np.ndarray, drives: np.ndarray, seconds: np.ndarray, allowed: np.ndarray, n: int,

@@ -234,7 +234,7 @@ The measured speed comes from the recorded GPS/motion-sensor poses, averaged ove
   - 20 different moments: at most one per 15 s of a drive, so one bad corner does not fill the list.
   - Five each of: worst overall error (mostly speed), and worst sideways error on road seen in training, on new road, and on sharp curves. Known and new road are listed apart because a model can do well on the first by remembering the route.
   - `--only new-road --each 20` looks at one group in depth.
-  - For each: a video clip, what went wrong in words, speed, curve, road and light.
+  - For each: a video clip, what went wrong in words, speed, curve, road and time of day.
 - Validation drives only. Studying test failures would leak them into the next model.
 
 **Done when:** `runs/NAME/failures/` has 20 clips, `summary.md` and `overview.jpg`.

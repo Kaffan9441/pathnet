@@ -1,7 +1,7 @@
 import numpy as np
 
 from pathnet.draw import BLUE, GREEN, draw_paths
-from pathnet.mining import explain, find_failures, moments
+from pathnet.mining import explain, find_failures, moments, time_of_day
 
 T = np.arange(1, 31) * 0.1
 
@@ -62,3 +62,8 @@ def test_drawing_marks_the_image_and_leaves_the_original_alone():
     assert (abs(middle - np.array(BLUE) * 0.45) <= 2).all(-1).any()
     still = np.zeros((1, 30, 2))
     draw_paths(image, still, np.ones(1), 0, truth=still[0])  # standing still must not crash
+
+
+def test_time_of_day_comes_from_the_drive_name():
+    assert time_of_day("2018-06-02--21-21-45", minute=16, frame=600) == "21:38"
+    assert time_of_day("99c94dc769b5d96e|2018-06-02--23-50-00", minute=12, frame=0) == "00:02"

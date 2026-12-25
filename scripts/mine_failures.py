@@ -24,8 +24,7 @@ import numpy as np
 
 from pathnet.draw import GREEN, caption, draw_map, draw_paths
 from pathnet.metrics import safest_choice
-from pathnet.mining import DARK, find_failures
-from pathnet.preprocess import CACHE_NAME
+from pathnet.mining import find_failures, time_of_day
 from pathnet.video import Mp4Writer, read_frames
 
 REPO = Path(__file__).resolve().parents[1]
@@ -61,7 +60,7 @@ def main() -> None:
     tiles = []
     for f in failures:
         segment, centre, s = Path(f["segment"]), f["frame"], int(raw["segment"][f["example"]])
-        f["light"] = "dark" if np.load(segment / CACHE_NAME, mmap_mode="r")[centre].mean() < DARK else "daylight"
+        f["time"] = time_of_day(segment.parent.name, int(segment.name), centre)
         if f["rank"] > args.clips:
             continue
         held = None
@@ -85,12 +84,12 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(failures)
     lines = [f"# {len(failures)} worst moments ({args.run}, validation, {choice} path)\n"]
-    for key in ("speed_group", "curve_group", "road", "light"):
+    for key in ("speed_group", "curve_group", "road"):
         counts = Counter(f[key] for f in failures).most_common()
         lines.append(f"- {key.replace('_', ' ')}: " + ", ".join(f"{k} {v}" for k, v in counts))
-    lines += ["", "| # | group | error | sideways | what went wrong | km/h | curve | road | light |", "|---" * 9 + "|"]
+    lines += ["", "| # | group | error | sideways | what went wrong | km/h | curve | road | time |", "|---" * 9 + "|"]
     lines += [f"| {f['rank']} | {f['group']} | {f['ade_m']} m | {f['sideways_m']} m | {f['what_went_wrong']} | {f['kmh']} "
-              f"| {f['curve_group']} | {f['road']} | {f['light']} |" for f in failures]
+              f"| {f['curve_group']} | {f['road']} | {f['time']} |" for f in failures]
     (out / "summary.md").write_text("\n".join(lines) + "\n")
     if tiles:
         tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % 4)
