@@ -21,20 +21,20 @@ FIELDS = ("path", "speed", "yaw_rate")
 class PathDataset(Dataset):
     """Examples from the given drives: five frames in, the car's true path out."""
 
-    def __init__(self, data_root: Path, drives: list[str], every: int = 1):
+    def __init__(self, data_root: Path, drives: list[str], every: int = 1, need_frames: bool = True):
         wanted = set(drives)
         self.segments: list[Path] = []
-        columns: dict[str, list] = {k: [] for k in ("segment", "frame", "position", *FIELDS)}
+        columns: dict[str, list] = {k: [] for k in ("segment", "frame", "position", "history", *FIELDS)}
         no_cache = 0
         for seg in find_segments(data_root):
             if seg.parent.name not in wanted:
                 continue
-            if not cache_is_valid(seg):
+            if need_frames and not cache_is_valid(seg):
                 no_cache += 1
                 continue
             samples = segment_samples(seg)
             keep = samples["frame"] % every == 0
-            for k in ("frame", "position", *FIELDS):
+            for k in ("frame", "position", "history", *FIELDS):
                 columns[k].append(samples[k][keep])
             columns["segment"].append(np.full(int(keep.sum()), len(self.segments), dtype=np.int32))
             self.segments.append(seg)

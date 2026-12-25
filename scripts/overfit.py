@@ -38,8 +38,8 @@ def main() -> None:
 
     model = PathNet()
     model.set_path_stats(torch.from_numpy(data.columns["path"]))
-    model.to(device).train()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    model.to(device, memory_format=torch.channels_last).train()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
 
     def error() -> float:
@@ -54,7 +54,7 @@ def main() -> None:
         scaler.step(optimizer)
         scaler.update()
         optimizer.zero_grad(set_to_none=True)
-        if (i + 1) % 25 == 0:
+        if (i + 1) % 10 == 0:
             print(f"step {i + 1:4d}  loss {float(parts['loss']):.4f}", flush=True)
     last = error()
     print(f"average error on the {args.examples} memorised examples: {first:.2f} m -> {last:.2f} m")

@@ -63,6 +63,8 @@ def segment_samples(segment_dir: Path) -> dict[str, np.ndarray]:
         "path": paths[now, :, :2].astype(np.float32),
         "speed": speed.astype(np.float32),
         "yaw_rate": yaw_rate.astype(np.float32),
+        "history": np.stack([np.stack(motion(positions, orientations, now - back), axis=1)
+                             for back in HISTORY[1:]], axis=1).astype(np.float32),  # N x 4 x (speed, turn rate)
         "position": positions[now],
         "near": paths[now, 4].astype(np.float32),  # 0.5 s ahead in 3D, for the camera mounting angles
     }
