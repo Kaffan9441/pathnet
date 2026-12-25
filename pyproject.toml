@@ -15,6 +15,13 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest"]
+# Only for exporting and timing: uv sync --group deploy
+deploy = [
+    "onnx",
+    "onnxscript",
+    "onnxruntime-gpu; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "tensorrt-cu13==11.5.0.63; sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -29,7 +36,14 @@ name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
+# TensorRT's own libraries are only on NVIDIA's index.
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+explicit = true
+
 [tool.uv.sources]
+tensorrt-cu13 = { index = "nvidia" }
 torch = { index = "pytorch-cu130" }
 torchvision = { index = "pytorch-cu130" }
 
