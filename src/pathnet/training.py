@@ -1,0 +1,252 @@
+"""Training loop: mixed precision, resumable, one JSON line of results per epoch."""
+
+import json
+import logging
+import math
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+from pathnet.dataset import EpochSampler, PathDataset
+from pathnet.loss import path_loss
+from pathnet.metrics import MOVING, path_errors, pick
+from pathnet.model import ModelConfig, PathNet
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    model: ModelConfig = field(default_factory=ModelConfig)
+    epochs: int = 20
+    samples_per_epoch: int = 40_000
+    batch_size: int = 32
+    lr: float = 3e-4
+    weight_decay: float = 0.01
+    warmup_steps: int = 500
+    workers: int = 6
+    val_every: int = 10  # validate on every 10th frame
+    seed: int = 0
+    anneal_from: float = 0.0  # metres; > 0 turns on the annealed loss, cooling over the first half of training
+
+
+def temperature_at(progress: float, start: float, end: float = 0.1) -> float:
+    """Annealing temperature: falls from `start` to `end` metres by half way, then 0 (plain loss)."""
+    if start <= 0 or progress >= 0.5:
+        return 0.0
+    return start * (end / start) ** (progress / 0.5)
+
+
+def seed_everything(seed: int) -> None:
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+def make_loader(dataset, batch_size, workers, sampler=None) -> DataLoader:
+    return DataLoader(
+        dataset, batch_size, sampler=sampler, num_workers=workers, drop_last=sampler is not None,
+        pin_memory=torch.cuda.is_available(), persistent_workers=workers > 0,
+        prefetch_factor=4 if workers else None,
+    )
+
+
+def jitter(frames: torch.Tensor) -> torch.Tensor:
+    """Random brightness and contrast, the same for all five frames of an example.
+
+    No left-right flips: the camera is mounted slightly turned, and a flipped image would
+    show a camera turned the other way.
+    """
+    b = len(frames)
+    shape = (b, 1, 1, 1, 1)
+    gain = torch.empty(shape, device=frames.device).uniform_(0.7, 1.3)
+    shift = torch.empty(shape, device=frames.device).uniform_(-20, 20)
+    return (frames.float() * gain + shift).clamp_(0, 255)
+
+
+def autocast(device: torch.device):
+    return torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda")
+
+
+def step(model, scaler, batch, device, micro_batch: int, augment: bool = True,
+         temperature: float = 0.0) -> dict[str, torch.Tensor]:
+    """Forward and backward for one batch, in pieces of `micro_batch` if it does not fit at once."""
+    batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+    total, n = {}, len(batch["path"])
+    for i in range(0, n, micro_batch):
+        part = {k: v[i:i + micro_batch] for k, v in batch.items()}
+        frames = jitter(part["frames"]) if augment else part["frames"]
+        with autocast(device):
+            paths, scores = model(frames, part["speed"] if model.config.use_speed else None)
+        loss, parts = path_loss(paths, scores, part["path"], model.head.path_std, temperature=temperature)
+        share = len(part["path"]) / n
+        scaler.scale(loss * share).backward()
+        total["wins"] = total.get("wins", 0) + parts.pop("wins")
+        for k, v in ({"loss": loss.detach()} | parts).items():
+            total[k] = total.get(k, 0.0) + v * share
+    return total
+
+
+def fit_micro_batch(model, scaler, batch, device) -> int:
+    """Largest piece of a batch that fits in GPU memory, found by trying."""
+    size = len(batch["path"])
+    while True:
+        try:
+            step(model, scaler, batch, device, size)
+            break
+        except torch.OutOfMemoryError:
+            if size == 1:
+                raise
+            size //= 2
+            log.warning("out of GPU memory, trying pieces of %d", size)
+        finally:
+            model.zero_grad(set_to_none=True)
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+    return size
+
+
+@torch.inference_mode()
+def predict(model, loader, device) -> tuple[np.ndarray, np.ndarray]:
+    model.eval()
+    paths, scores = [], []
+    for batch in loader:
+        with autocast(device):
+            p, s = model(batch["frames"].to(device, non_blocking=True),
+                         batch["speed"].to(device) if model.config.use_speed else None)
+        paths.append(p.float().cpu().numpy())
+        scores.append(s.float().softmax(-1).cpu().numpy())
+    return np.concatenate(paths), np.concatenate(scores)
+
+
+def validate(model, dataset, loader, device) -> dict[str, float]:
+    paths, scores = predict(model, loader, device)
+    truth, moving = dataset.columns["path"], dataset.columns["speed"] >= MOVING
+    chosen = pick(paths, scores, truth)
+    out = {}
+    for name, p in chosen.items():
+        errors = path_errors(p, truth)
+        out |= {f"{name}/{k}": round(float(errors[k][moving].mean()), 4) for k in ("ade", "at_3s", "sideways_3s")}
+    # How often each path is the closest one and the chosen one. One path near 1.0 = collapse.
+    k, n = scores.shape[1], len(scores)
+    closest = np.linalg.norm(paths - truth[:, None], axis=-1).mean(-1).argmin(1)
+    out["closest_share"] = (np.bincount(closest, minlength=k) / n).round(3).tolist()
+    out["chosen_share"] = (np.bincount(scores.argmax(1), minlength=k) / n).round(3).tolist()
+    return out
+
+
+def save_checkpoint(path: Path, **state) -> None:
+    tmp = path.with_suffix(".tmp")
+    torch.save(state, tmp)
+    tmp.replace(path)  # a crash while saving never destroys the previous checkpoint
+
+
+def load_model(path: Path, device="cpu") -> PathNet:
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    model = PathNet(ModelConfig(**state["model_config"]), pretrained=False)
+    model.load_state_dict(state["model"])
+    return model.to(device).eval()
+
+
+def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> Path:
+    """Train, or continue from out_dir/last.pt. Returns the path of the best checkpoint."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.backends.cudnn.benchmark = True
+    seed_everything(config.seed)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    last, best = out_dir / "last.pt", out_dir / "best.pt"
+
+    train_set = PathDataset(data_root, split["drives"]["train"])
+    val_set = PathDataset(data_root, split["drives"]["val"], every=config.val_every)
+    log.info("train: %d examples from %d segments; val: %d from %d", len(train_set),
+             len(train_set.segments), len(val_set), len(val_set.segments))
+    sampler = EpochSampler(len(train_set), config.samples_per_epoch, config.seed)
+    loader = make_loader(train_set, config.batch_size, config.workers, sampler)
+    val_loader = make_loader(val_set, config.batch_size * 2, min(config.workers, 2))
+    if len(loader) == 0:
+        raise ValueError("fewer training examples than one batch")
+
+    resume = torch.load(last, map_location="cpu", weights_only=True) if last.exists() else None
+    model = PathNet(config.model, pretrained=resume is None)
+    if resume is None:
+        model.set_path_stats(torch.from_numpy(train_set.columns["path"]))
+    model.to(device, memory_format=torch.channels_last)
+    plain = [p for p in model.parameters() if p.ndim <= 1]  # no weight decay on biases and norms
+    decayed = [p for p in model.parameters() if p.ndim > 1]
+    optimizer = torch.optim.AdamW(
+        [{"params": decayed, "weight_decay": config.weight_decay}, {"params": plain, "weight_decay": 0.0}], lr=config.lr)
+    total_steps, warmup = config.epochs * len(loader), min(config.warmup_steps, len(loader))
+    schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda s: min(1.0, (s + 1) / warmup) * (
+        0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(s / total_steps, 1.0)))))
+    scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
+
+    first_epoch, best_ade = 0, math.inf
+    if resume is not None:
+        settings = json.loads(resume["train_config"])
+        if settings != asdict(config):
+            changed = [k for k in settings if settings[k] != asdict(config).get(k)]
+            raise ValueError(f"{last} was trained with other settings ({changed}); use a new --run name")
+        model.load_state_dict(resume["model"])
+        optimizer.load_state_dict(resume["optimizer"])
+        schedule.load_state_dict(resume["schedule"])
+        scaler.load_state_dict(resume["scaler"])
+        first_epoch, best_ade = resume["epoch"] + 1, resume["best_ade"]
+        log.info("resuming at epoch %d (best so far %.3f m)", first_epoch, best_ade)
+
+    if first_epoch >= config.epochs:
+        return best
+    log_file = (out_dir / "log.jsonl").open("a")
+    micro_batch = None
+    for epoch in range(first_epoch, config.epochs):
+        sampler.set_epoch(epoch)
+        model.train()
+        sums, waited, start, tick = {}, 0.0, time.time(), time.time()
+        for i, batch in enumerate(loader):
+            waited += time.time() - tick
+            if micro_batch is None:
+                micro_batch = fit_micro_batch(model, scaler, batch, device)
+                log.info("batch of %d in pieces of %d", config.batch_size, micro_batch)
+            temperature = temperature_at((epoch * len(loader) + i) / total_steps, config.anneal_from)
+            parts = step(model, scaler, batch, device, micro_batch, temperature=temperature)
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            scaler.step(optimizer)
+            scaler.update()
+            optimizer.zero_grad(set_to_none=True)
+            schedule.step()
+            for k, v in parts.items():
+                sums[k] = sums.get(k, 0.0) + v
+            if (i + 1) % 100 == 0 or i + 1 == len(loader):
+                mean_loss = float(sums["loss"]) / (i + 1)
+                if not math.isfinite(mean_loss):
+                    raise FloatingPointError(f"loss became {mean_loss} in epoch {epoch}")
+                took = time.time() - start
+                rate = (i + 1) * config.batch_size / took
+                left = (total_steps - epoch * len(loader) - i - 1) * config.batch_size / rate / 3600
+                log.info("epoch %d step %d/%d loss %.4f | %.0f examples/s, %.0f%% waiting for data, %.1f h left",
+                         epoch, i + 1, len(loader), mean_loss, rate, 100 * waited / took, left)
+            tick = time.time()
+        row = {"epoch": epoch, "minutes": round((time.time() - start) / 60, 2),
+               "examples_per_s": round(len(loader) * config.batch_size / (time.time() - start), 1),
+               "waiting_for_data": round(waited / (time.time() - start), 3)}
+        wins = sums.pop("wins")
+        row["train_win_share"] = (wins / wins.sum()).cpu().numpy().round(3).tolist()
+        row |= {k: round(float(v) / len(loader), 4) for k, v in sums.items()}
+        row |= validate(model, val_set, val_loader, device)
+        if device.type == "cuda":
+            row["peak_gpu_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
+        log.info("epoch %d: %s", epoch, row)
+        log_file.write(json.dumps(row) + "\n")
+        log_file.flush()
+
+        ade = row["most_confident/ade"]
+        is_best, best_ade = ade < best_ade, min(ade, best_ade)
+        weights = {"model": model.state_dict(), "model_config": asdict(config.model), "epoch": epoch, "val": row}
+        if is_best:
+            save_checkpoint(best, **weights)
+        save_checkpoint(last, **weights, optimizer=optimizer.state_dict(), schedule=schedule.state_dict(),
+                        scaler=scaler.state_dict(), best_ade=best_ade, train_config=json.dumps(asdict(config)))
+    return best

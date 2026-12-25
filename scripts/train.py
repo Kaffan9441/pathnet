@@ -1,0 +1,55 @@
+"""Step 5-7: train the model.
+
+Usage:
+    uv run python scripts/train.py --run v1 [--data ~/data/comma2k19]
+
+Stop it any time and run the same command again: it continues after the last finished
+epoch. Everything goes to runs/<run>/ (last.pt, best.pt, log.jsonl, train.log).
+"""
+
+import argparse
+import json
+import logging
+from dataclasses import asdict
+from pathlib import Path
+
+from pathnet.model import BACKBONES, ModelConfig
+from pathnet.splits import load_manifest
+from pathnet.training import TrainConfig, train
+
+DEFAULT_SPLIT = Path(__file__).parents[1] / "splits/chunks1-3.json"
+
+
+def main() -> None:
+    d = TrainConfig()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--run", default="v1", help="name of the folder under runs/")
+    parser.add_argument("--data", type=Path, default=Path.home() / "data/comma2k19")
+    parser.add_argument("--split", type=Path, default=DEFAULT_SPLIT)
+    parser.add_argument("--backbone", choices=BACKBONES, default=d.model.backbone)
+    parser.add_argument("--paths", type=int, default=d.model.n_paths, help="number of candidate paths K")
+    parser.add_argument("--use-speed", action="store_true", help="also give the model the measured speed (not video only)")
+    parser.add_argument("--epochs", type=int, default=d.epochs)
+    parser.add_argument("--samples-per-epoch", type=int, default=d.samples_per_epoch)
+    parser.add_argument("--batch-size", type=int, default=d.batch_size)
+    parser.add_argument("--lr", type=float, default=d.lr)
+    parser.add_argument("--workers", type=int, default=d.workers)
+    parser.add_argument("--anneal-from", type=float, default=d.anneal_from,
+                        help="start the annealed winner-takes-all loss at this many metres (0 = plain)")
+    args = parser.parse_args()
+
+    out = Path("runs") / args.run
+    out.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
+                        handlers=[logging.StreamHandler(), logging.FileHandler(out / "train.log")])
+    config = TrainConfig(
+        model=ModelConfig(args.backbone, args.paths, use_speed=args.use_speed), epochs=args.epochs,
+        samples_per_epoch=args.samples_per_epoch, batch_size=args.batch_size, lr=args.lr, workers=args.workers,
+        anneal_from=args.anneal_from)
+    (out / "config.json").write_text(json.dumps(asdict(config), indent=2) + "\n")
+    best = train(config, args.data.expanduser(), load_manifest(args.split), out)
+    logging.info("best checkpoint: %s", best)
+
+
+if __name__ == "__main__":
+    main()
