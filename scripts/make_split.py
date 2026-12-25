@@ -24,7 +24,7 @@ import numpy as np
 from pathnet.baseline import mounting_angles
 from pathnet.labels import FPS
 from pathnet.samples import find_segments, segment_samples
-from pathnet.splits import SPLITS, car_of, in_area, make_areas, road_overlap, save_manifest, split_drives
+from pathnet.splits import SPLITS, car_of, in_area, load_manifest, make_areas, road_overlap, save_manifest, split_drives
 
 REFERENCE_POINT = (-2713211.6, -4266767.2, 3874714.6)  # on the road, in metres from the Earth's centre
 
@@ -41,6 +41,9 @@ def main() -> None:
     parser.add_argument("data", nargs="?", type=Path, default=Path.home() / "data/comma2k19")
     parser.add_argument("--out", type=Path, help="default: named after the chunks found, e.g. splits/chunks1-3.json")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--held-out", type=float, default=0.0,
+                        help="share of drives each for validation and test (0 = one per car and speed group)")
+    parser.add_argument("--keep", type=Path, help="earlier split whose val and test drives must stay where they are")
     parser.add_argument("--geographic", action="store_true", help="also hold out two stretches of road")
     parser.add_argument("--val-km", type=float, nargs=2, default=(2.0, 4.0), help="held-out stretch (north_km)")
     parser.add_argument("--test-km", type=float, nargs=2, default=(-2.5, -0.5))
@@ -58,7 +61,7 @@ def main() -> None:
         parts.setdefault(seg.parent.name, []).append(segment_samples(seg))
     drives = {d: {k: np.concatenate([p[k] for p in ps]) for k in ps[0]} for d, ps in parts.items()}
     info = {d: (float(np.median(v["speed"])) if len(v["speed"]) else 0.0, len(parts[d])) for d, v in drives.items()}
-    split = split_drives(info, args.seed)
+    split = split_drives(info, args.seed, args.held_out, load_manifest(args.keep)["drives"] if args.keep else None)
     areas = None
     if args.geographic:
         areas = make_areas(REFERENCE_POINT, args.val_km, args.test_km, args.buffer_km)
@@ -91,7 +94,8 @@ def main() -> None:
         minutes[name] = round(kept / FPS / 60, 1)
         print(f"  keeps {minutes[name]:.0f} minutes, {kept / total[name]:.0%} of these drives")
     print("\ncamera angles (training drives):", cars, f"\ntypical training speed: {typical:.1f} m/s")
-    rule = "whole drives only; one val and one test drive per car and speed group"
+    share = f"{args.held_out:.0%} of drives each for val and test" if args.held_out else "one val and one test drive"
+    rule = f"whole drives only; {share} per car and speed group"
     if areas:
         rule += "; val and test only on their own stretch of road, which training never comes near"
     manifest = {

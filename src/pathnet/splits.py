@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 SPLITS = ("train", "val", "test")
+SPLITS_DIR = Path(__file__).resolve().parents[2] / "splits"
 SPEED_GROUPS = 3
 MIN_SEGMENTS = 3  # shorter drives, and drives spent standing still, only go to training
 MIN_MEDIAN_SPEED = 2.0  # m/s
@@ -25,8 +26,14 @@ def car_of(drive: str) -> str:
     return drive.split("|")[0]
 
 
-def split_drives(info: dict[str, tuple[float, int]], seed: int = 0) -> dict[str, list[str]]:
-    """{drive: (median speed in m/s, number of segments)} -> {"train": [...], "val": ..., "test": ...}."""
+def split_drives(info: dict[str, tuple[float, int]], seed: int = 0, held_out: float = 0.0,
+                 keep: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
+    """{drive: (median speed in m/s, number of segments)} -> {"train": [...], "val": ..., "test": ...}.
+
+    held_out: share of each group given to validation, and again to test. At least one each.
+    keep: an earlier split. Its val and test drives stay where they are when data is added, so
+    results stay comparable and no test drive ever becomes a training drive.
+    """
     rng = random.Random(seed)
     out = {name: [] for name in SPLITS}
     for car in sorted({car_of(d) for d in info}):
@@ -39,9 +46,14 @@ def split_drives(info: dict[str, tuple[float, int]], seed: int = 0) -> dict[str,
             lo, hi = g * len(eligible) // SPEED_GROUPS, (g + 1) * len(eligible) // SPEED_GROUPS
             group = eligible[lo:hi]
             rng.shuffle(group)
-            out["val"].append(group[0])
-            out["test"].append(group[1])
-            out["train"] += group[2:]
+            n = max(1, round(held_out * len(group)))
+            for side in ("val", "test"):
+                kept = [d for d in group if keep and d in keep[side]]
+                others = [d for d in group if d not in kept and not (keep and d in keep["val"] + keep["test"])]
+                chosen = kept + others[:max(n - len(kept), 0)]
+                out[side] += chosen
+                group = [d for d in group if d not in chosen]
+            out["train"] += group
     return {name: sorted(drives) for name, drives in out.items()}
 
 
