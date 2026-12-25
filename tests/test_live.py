@@ -96,3 +96,17 @@ def test_precision_label_says_what_was_really_built():
     assert precision_text(layer_types(described(["Half"] * 19 + ["Float"])), "fp16") == "fp16 in 19 of 20 layers"
     assert "NOT really fp16" in precision_text(layer_types(described(["FP32 NCHW"] * 9 + ["FP16 NCHW"])), "fp16")
     assert precision_text(layer_types('{"Layers": ["only", "names"]}'), "fp16") == "not verified"
+
+
+def test_the_fp16_files_average_in_fp32(tmp_path):
+    """FP16 stops at 65,504. An average adds up thousands of numbers first, and ONNX Runtime does that
+    sum in FP16, so on the GPU it overflowed and every path came out as NaN."""
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    files = export_onnx(fake_model(pair_gap=2), tmp_path)
+    graph = onnx.load(files["encoder_fp16"]).graph
+    averages = [n for n in graph.node if n.op_type == "ReduceMean"]
+    casts = {n.output[0]: n.attribute[0].i for n in graph.node if n.op_type == "Cast"}
+    assert averages
+    assert all(casts.get(n.input[0]) == onnx.TensorProto.FLOAT for n in averages)
+    onnx.checker.check_model(onnx.load(files["encoder_fp16"]), full_check=True)
