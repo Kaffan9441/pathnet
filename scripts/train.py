@@ -29,6 +29,11 @@ def main() -> None:
     parser.add_argument("--backbone", choices=BACKBONES, default=d.model.backbone)
     parser.add_argument("--paths", type=int, default=d.model.n_paths, help="number of candidate paths K")
     parser.add_argument("--use-speed", action="store_true", help="also give the model the measured speed (not video only)")
+    parser.add_argument("--pair-gap", type=int, default=d.model.pair_gap,
+                        help="show the network each frame with the one this many frames earlier (0 = off)")
+    parser.add_argument("--speed-head", action="store_true", help="also learn to estimate speed (still video only)")
+    parser.add_argument("--change-speed", type=float, default=d.change_speed,
+                        help="share of training examples played at 0.5, 1.5 or 2 times the speed")
     parser.add_argument("--epochs", type=int, default=d.epochs)
     parser.add_argument("--samples-per-epoch", type=int, default=d.samples_per_epoch)
     parser.add_argument("--batch-size", type=int, default=d.batch_size)
@@ -44,7 +49,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(out / "train.log")])
     config = TrainConfig(
-        model=ModelConfig(args.backbone, args.paths, use_speed=args.use_speed), epochs=args.epochs,
+        model=ModelConfig(args.backbone, args.paths, use_speed=args.use_speed, pair_gap=args.pair_gap,
+                          speed_head=args.speed_head), change_speed=args.change_speed, epochs=args.epochs,
         samples_per_epoch=args.samples_per_epoch, batch_size=args.batch_size, lr=args.lr, workers=args.workers,
         anneal_from=args.anneal_from, flip=args.flip)
     (out / "config.json").write_text(json.dumps(asdict(config), indent=2) + "\n")

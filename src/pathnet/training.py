@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from pathnet.dataset import EpochSampler, PathDataset
@@ -32,6 +33,8 @@ class TrainConfig:
     val_every: int = 10  # validate on every 10th frame
     seed: int = 0
     flip: bool = False  # also train on mirrored examples
+    change_speed: float = 0.0  # share of training examples played at 0.5, 1.5 or 2 times the speed
+    speed_weight: float = 0.3  # share of the speed estimate in the loss, if the model makes one
     anneal_from: float = 0.0  # metres; > 0 turns on the annealed loss, cooling over the first half of training
 
 
@@ -40,6 +43,13 @@ def temperature_at(progress: float, start: float, end: float = 0.1) -> float:
     if start <= 0 or progress >= 0.5:
         return 0.0
     return start * (end / start) ** (progress / 0.5)
+
+
+def changed_settings(saved: dict, config: TrainConfig) -> list[str]:
+    """Names of settings that differ. An option added after the run began counts as its default."""
+    now, default = asdict(config), asdict(TrainConfig())
+    saved = default | saved | {"model": default["model"] | saved["model"]}
+    return [k for k in now if saved[k] != now[k]]
 
 
 def seed_everything(seed: int) -> None:
@@ -83,7 +93,7 @@ def autocast(device: torch.device):
 
 
 def step(model, scaler, batch, device, micro_batch: int, augment: bool = True,
-         temperature: float = 0.0, flip: bool = False) -> dict[str, torch.Tensor]:
+         temperature: float = 0.0, flip: bool = False, speed_weight: float = 0.3) -> dict[str, torch.Tensor]:
     """Forward and backward for one batch, in pieces of `micro_batch` if it does not fit at once."""
     batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
     total, n = {}, len(batch["path"])
@@ -95,8 +105,11 @@ def step(model, scaler, batch, device, micro_batch: int, augment: bool = True,
         if augment:
             frames = jitter(frames)
         with autocast(device):
-            paths, scores = model(frames, part["speed"] if model.config.use_speed else None)
+            paths, scores, speed = model.forward_with_speed(frames, part["speed"] if model.config.use_speed else None)
         loss, parts = path_loss(paths, scores, truth, model.head.path_std, temperature=temperature)
+        if speed is not None:  # recorded speed is an answer to learn from here, never an input
+            error = F.smooth_l1_loss(speed, part["speed"], beta=1.0)
+            loss, parts["speed"] = loss + speed_weight * error, error.detach()
         share = len(part["path"]) / n
         scaler.scale(loss * share).backward()
         total["wins"] = total.get("wins", 0) + parts.pop("wins")
@@ -185,6 +198,9 @@ def validate(model, dataset, loader, device) -> dict[str, float]:
     for name, p in chosen.items():
         errors = path_errors(p, truth)
         out |= {f"{name}/{k}": round(float(errors[k][moving].mean()), 4) for k in ("ade", "at_3s", "sideways_3s")}
+        # Speed the path implies over its first 0.5 s, against the car's speed (m/s).
+        implied = np.linalg.norm(p[moving, 4], axis=-1) / 0.5
+        out[f"{name}/speed"] = round(float(np.abs(implied - dataset.columns["speed"][moving]).mean()), 3)
     # How often each path is the closest one and the chosen one. One path near 1.0 = collapse.
     k, n = scores.shape[1], len(scores)
     closest = np.linalg.norm(paths - truth[:, None], axis=-1).mean(-1).argmin(1)
@@ -214,8 +230,9 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
     out_dir.mkdir(parents=True, exist_ok=True)
     last, best = out_dir / "last.pt", out_dir / "best.pt"
 
-    train_set = PathDataset.from_split(data_root, split, "train")
-    val_set = PathDataset.from_split(data_root, split, "val", every=config.val_every)
+    gap = config.model.pair_gap
+    train_set = PathDataset.from_split(data_root, split, "train", pair_gap=gap, change_speed=config.change_speed)
+    val_set = PathDataset.from_split(data_root, split, "val", every=config.val_every, pair_gap=gap)
     log.info("train: %d examples from %d segments; val: %d from %d", len(train_set),
              len(train_set.segments), len(val_set), len(val_set.segments))
     sampler = EpochSampler(len(train_set), config.samples_per_epoch, config.seed)
@@ -240,10 +257,7 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
 
     first_epoch, best_ade = 0, math.inf
     if resume is not None:
-        settings = json.loads(resume["train_config"])
-        now = json.loads(json.dumps(asdict(config)))
-        changed = [k for k in now if settings.get(k, getattr(TrainConfig(), k)) != now[k]]  # new options: default
-        if changed:
+        if changed := changed_settings(json.loads(resume["train_config"]), config):
             raise ValueError(f"{last} was trained with other settings ({changed}); use a new --run name")
         model.load_state_dict(resume["model"])
         optimizer.load_state_dict(resume["optimizer"])
@@ -269,7 +283,8 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
                 micro_batch = fit_micro_batch(model, scaler, batch, device)
                 log.info("batch of %d in pieces of %d", config.batch_size, micro_batch)
             temperature = temperature_at((epoch * len(loader) + i) / total_steps, config.anneal_from)
-            parts = step(model, scaler, batch, device, micro_batch, temperature=temperature, flip=config.flip)
+            parts = step(model, scaler, batch, device, micro_batch, temperature=temperature, flip=config.flip,
+                         speed_weight=config.speed_weight)
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             scaler.step(optimizer)

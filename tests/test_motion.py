@@ -1,0 +1,124 @@
+"""Seeing motion: paired frames, changed playback speed, and the speed estimate. Made-up data."""
+
+import json
+from dataclasses import asdict
+
+import numpy as np
+import pytest
+import torch
+
+from pathnet.dataset import PLAYBACK_RATES, PathDataset
+from pathnet.model import ModelConfig, PathNet, widen_first_conv
+from pathnet.preprocess import OUT_H, OUT_W
+from pathnet.samples import HISTORY
+from pathnet.training import TrainConfig, changed_settings, step
+from tests.test_learning import make_segment
+
+PAIRS = ModelConfig(pair_gap=2, speed_head=True)
+
+
+# --- pairs ---------------------------------------------------------------------
+
+def test_each_frame_is_paired_with_the_one_just_before_it(tmp_path):
+    make_segment(tmp_path, "car|a")
+    data = PathDataset(tmp_path, ["car|a"], pair_gap=2)
+    now = int(data.columns["frame"][10])
+    frames = data[10]["frames"]
+    assert frames.shape == (5, OUT_H, OUT_W, 6)
+    assert frames[:, 0, 0, 0].tolist() == [now - h for h in HISTORY]
+    assert frames[:, 0, 0, 3].tolist() == [now - h - 2 for h in HISTORY]
+
+
+def test_pairs_do_not_change_which_examples_exist(tmp_path):
+    # Runs with and without pairs must be scored on the same examples.
+    make_segment(tmp_path, "car|a")
+    single, pairs = PathDataset(tmp_path, ["car|a"]), PathDataset(tmp_path, ["car|a"], pair_gap=2)
+    np.testing.assert_array_equal(single.columns["frame"], pairs.columns["frame"])
+    assert pairs[0]["frames"][0, 0, 0].tolist() == [0, 0, 0, 0, 0, 0]  # nothing before frame 0
+
+
+# --- playback speed --------------------------------------------------------------
+
+@pytest.mark.parametrize("rate", PLAYBACK_RATES)
+def test_faster_playback_matches_a_car_that_really_drives_faster(tmp_path, rate):
+    make_segment(tmp_path, "car|slow", n=300, speed=10.0)
+    make_segment(tmp_path, "car|fast", n=300, speed=10.0 * rate)
+    slow = PathDataset(tmp_path, ["car|slow"], pair_gap=2, change_speed=1.0)
+    fast = PathDataset(tmp_path, ["car|fast"], pair_gap=2)
+    np.testing.assert_allclose(slow.path_at_rate(50, rate), fast[50]["path"], atol=1e-4)
+    now = int(slow.columns["frame"][50])
+    frames = slow.frames(50, rate)
+    assert frames[:, 0, 0, 0].tolist() == [now - h * rate for h in HISTORY]
+    assert frames[-1, 0, 0, 3] == now - 2 * rate
+
+
+def test_played_examples_keep_frames_speed_and_path_together(tmp_path):
+    make_segment(tmp_path, "car|a", n=300, speed=10.0)
+    data = PathDataset(tmp_path, ["car|a"], pair_gap=2, change_speed=1.0)
+    torch.manual_seed(0)
+    seen = set()
+    for _ in range(40):
+        item = data[60]
+        rate = (int(item["frames"][-1, 0, 0, 0]) - int(item["frames"][-1, 0, 0, 3])) / 2
+        assert float(item["speed"]) == pytest.approx(10.0 * rate, rel=1e-4)
+        assert float(item["path"][-1, 0]) == pytest.approx(30.0 * rate, rel=1e-4)
+        seen.add(rate)
+    assert seen == set(PLAYBACK_RATES)
+
+
+def test_playback_refuses_what_the_clip_cannot_show(tmp_path):
+    seg = make_segment(tmp_path, "car|a", n=300, speed=30.0)
+    data = PathDataset(tmp_path, ["car|a"], pair_gap=2, change_speed=1.0)
+    assert data.path_at_rate(50, 2.0) is None  # 60 m/s: no such driving in the data
+    assert data.path_at_rate(50, 0.5) is not None
+    assert data.path_at_rate(len(data) - 1, 1.5) is None  # the clip ends before 4.5 s
+    times = np.load(seg / "global_pose/frame_times")
+    times[70:] += 0.5  # half a second of dropped frames
+    with open(seg / "global_pose/frame_times", "wb") as f:
+        np.save(f, times)
+    data = PathDataset(tmp_path, ["car|a"], pair_gap=2, change_speed=1.0)
+    first_after_gap = int(np.flatnonzero(data.columns["frame"] == 86)[0])
+    assert data.path_at_rate(first_after_gap, 1.5) is None  # its longer past would cross the gap
+    with pytest.raises(ValueError, match="even"):
+        PathDataset(tmp_path, ["car|a"], pair_gap=1, change_speed=0.5)
+
+
+# --- model ---------------------------------------------------------------------
+
+def test_widened_first_layer_starts_out_like_the_pretrained_one():
+    layers = torch.nn.Sequential(torch.nn.Sequential(torch.nn.Conv2d(3, 8, 3, 2, 1, bias=False), torch.nn.SiLU()))
+    x = torch.randn(2, 3, 16, 16)
+    before = layers(x)
+    widen_first_conv(layers)
+    torch.testing.assert_close(layers(torch.cat([x, x], dim=1)), before)  # two equal frames = one frame
+
+
+def test_a_pair_can_be_encoded_once_and_reused_live():
+    model = PathNet(PAIRS, pretrained=False).eval()
+    frames = torch.randint(0, 255, (1, 5, OUT_H, OUT_W, 6), dtype=torch.uint8)
+    one_by_one = torch.cat([model.encode(frames[:, t:t + 1]) for t in range(5)], dim=1)
+    torch.testing.assert_close(model(frames)[0], model.head(one_by_one)[0], atol=1e-3, rtol=1e-3)
+
+
+def test_speed_is_learned_from_but_never_given_to_the_network():
+    model = PathNet(PAIRS, pretrained=False)
+    model.set_path_stats(torch.randn(50, 30, 2) + 10)
+    scaler = torch.amp.GradScaler("cpu", enabled=False)
+    batch = {"frames": torch.randint(0, 255, (2, 5, OUT_H, OUT_W, 6), dtype=torch.uint8),
+             "path": torch.ones(2, 30, 2), "speed": torch.tensor([5.0, 30.0])}
+    parts = step(model, scaler, batch, torch.device("cpu"), 2, augment=False)
+    assert parts["speed"] > 0 and model.head.speed.weight.grad.abs().sum() > 0
+    model.eval()
+    torch.testing.assert_close(model(batch["frames"], None)[0], model(batch["frames"], batch["speed"])[0])
+
+
+def test_old_checkpoints_still_load_and_resume():
+    v1 = asdict(TrainConfig())
+    for new in ("change_speed", "speed_weight"):
+        v1.pop(new)
+    for new in ("pair_gap", "speed_head"):
+        v1["model"].pop(new)
+    assert changed_settings(json.loads(json.dumps(v1)), TrainConfig()) == []
+    assert changed_settings(v1, TrainConfig(model=PAIRS)) == ["model"]
+    old = PathNet(ModelConfig(**v1["model"]), pretrained=False)
+    assert "head.speed.weight" not in old.state_dict()
