@@ -31,9 +31,14 @@ def split_drives(info: dict[str, tuple[float, int]], seed: int = 0, held_out: fl
     """{drive: (median speed in m/s, number of segments)} -> {"train": [...], "val": ..., "test": ...}.
 
     held_out: share of each group given to validation, and again to test. At least one each.
-    keep: an earlier split. Its val and test drives stay where they are when data is added, so
-    results stay comparable and no test drive ever becomes a training drive.
+    keep: an earlier split, when data is added. Its val and test drives stay on their side, and
+    new ones are only taken from drives it did not have: a drive that some model has already
+    trained on cannot become a test drive. Fails if a kept drive is missing.
     """
+    kept = {side: set(keep[side]) if keep else set() for side in ("val", "test")}
+    if missing := sorted((kept["val"] | kept["test"]) - set(info)):
+        raise ValueError(f"these held-out drives of the kept split are not in the data: {missing}")
+    known = set().union(*keep.values()) if keep else set()
     rng = random.Random(seed)
     out = {name: [] for name in SPLITS}
     for car in sorted({car_of(d) for d in info}):
@@ -41,19 +46,21 @@ def split_drives(info: dict[str, tuple[float, int]], seed: int = 0, held_out: fl
         eligible = [d for d in drives if info[d][0] >= MIN_MEDIAN_SPEED and info[d][1] >= MIN_SEGMENTS]
         if len(eligible) < 3 * SPEED_GROUPS:
             raise ValueError(f"car {car} has too few drives to hold any out")
-        out["train"] += [d for d in drives if d not in eligible]
+        for side in ("val", "test"):  # whatever their speed or length is now
+            out[side] += [d for d in drives if d in kept[side]]
+        out["train"] += [d for d in drives if d not in eligible and d not in kept["val"] | kept["test"]]
         for g in range(SPEED_GROUPS):
             lo, hi = g * len(eligible) // SPEED_GROUPS, (g + 1) * len(eligible) // SPEED_GROUPS
             group = eligible[lo:hi]
             rng.shuffle(group)
             n = max(1, round(held_out * len(group)))
+            new = [d for d in group if d not in known]
             for side in ("val", "test"):
-                kept = [d for d in group if keep and d in keep[side]]
-                others = [d for d in group if d not in kept and not (keep and d in keep["val"] + keep["test"])]
-                chosen = kept + others[:max(n - len(kept), 0)]
-                out[side] += chosen
-                group = [d for d in group if d not in chosen]
-            out["train"] += group
+                wanted = max(n - sum(d in kept[side] for d in group), 0)
+                out[side], new = out[side] + new[:wanted], new[wanted:]
+            out["train"] += [d for d in group if d not in out["val"] and d not in out["test"]]
+    for side in kept:
+        assert kept[side] <= set(out[side]), f"a kept {side} drive changed sides"
     return {name: sorted(drives) for name, drives in out.items()}
 
 

@@ -5,7 +5,7 @@ Usage:
 
 Needs only the recorded poses, so it can run while video is still being cached. Writes
 outputs/roads.png (every drive, held-out stretches marked) and outputs/roads.json, and prints
-the make_split.py command for the best proposal.
+the make_split.py command that extends the current split to all the data.
 """
 
 import argparse
@@ -101,9 +101,8 @@ def main() -> None:
             continue
         print(f"\n{name}: {option}\n  with {args.held_out:.0%} of drives held out per side: about "
               f"{option['val_minutes'] * args.held_out:.0f} validation and {option['test_minutes'] * args.held_out:.0f} test minutes")
-        print("  uv run python scripts/make_split.py --geographic --held-out {} --val-km {} {} --test-km {} {} "
-              "--keep splits/chunks1-3.json --out splits/geographic-all.json".format(
-                  args.held_out, *option["val_km"], *option["test_km"]))
+    print(f"\nTo extend the split in use now to all the data here:\n  uv run python scripts/make_split.py --held-out "
+          f"{args.held_out} --keep splits/{args.current.name} --out splits/geographic-all.json")
 
 
 if __name__ == "__main__":

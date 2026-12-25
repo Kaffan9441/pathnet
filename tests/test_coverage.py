@@ -68,11 +68,24 @@ def test_more_drives_can_be_held_out():
     assert [len(split[s]) for s in ("train", "val", "test")] == [54, 18, 18]
 
 
-def test_adding_data_never_moves_a_held_out_drive():
-    first = {f"a|{i:03d}": (5.0 + i, 5) for i in range(18)}
-    old = split_drives(first, seed=1)
-    more = first | {f"a|new{i:03d}": (5.0 + i * 0.3, 5) for i in range(60)}
-    new = split_drives(more, seed=2, held_out=0.2, keep=old)
+FIRST = {f"a|{i:03d}": (5.0 + i, 5) for i in range(18)}
+MORE = FIRST | {f"a|new{i:03d}": (5.0 + i * 0.3, 5) for i in range(60)}
+
+
+def test_adding_data_never_moves_a_held_out_drive_or_tests_on_a_trained_one():
+    old = split_drives(FIRST, seed=1)
+    new = split_drives(MORE, seed=2, held_out=0.2, keep=old)
     for side in ("val", "test"):
         assert set(old[side]) <= set(new[side]) and len(new[side]) > len(old[side])
-    assert sorted(sum(new.values(), [])) == sorted(more)
+        assert not set(new[side]) & set(old["train"])
+    assert sorted(sum(new.values(), [])) == sorted(MORE)
+
+
+def test_a_kept_drive_stays_even_if_its_speed_changed_and_must_be_present():
+    old = split_drives(FIRST, seed=1)
+    slow_now = MORE | {old["test"][0]: (0.5, 1), old["val"][0]: (0.5, 1)}
+    new = split_drives(slow_now, held_out=0.2, keep=old)
+    assert old["test"][0] in new["test"] and old["val"][0] in new["val"]
+    gone = {d: v for d, v in MORE.items() if d != old["val"][0]}
+    with pytest.raises(ValueError, match="not in the data"):
+        split_drives(gone, held_out=0.2, keep=old)

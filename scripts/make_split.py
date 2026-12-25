@@ -43,12 +43,17 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--held-out", type=float, default=0.0,
                         help="share of drives each for validation and test (0 = one per car and speed group)")
-    parser.add_argument("--keep", type=Path, help="earlier split whose val and test drives must stay where they are")
+    parser.add_argument("--keep", type=Path, help="earlier split to extend: its held-out drives and road stretches stay")
     parser.add_argument("--geographic", action="store_true", help="also hold out two stretches of road")
-    parser.add_argument("--val-km", type=float, nargs=2, default=(2.0, 4.0), help="held-out stretch (north_km)")
-    parser.add_argument("--test-km", type=float, nargs=2, default=(-2.5, -0.5))
+    parser.add_argument("--val-km", type=float, nargs=2, help="held-out stretch (north_km); default 2 to 4")
+    parser.add_argument("--test-km", type=float, nargs=2, help="default -2.5 to -0.5")
     parser.add_argument("--buffer-km", type=float, default=0.3)
     args = parser.parse_args()
+
+    old = load_manifest(args.keep) if args.keep else {}
+    if old.get("areas") and (args.val_km or args.test_km):
+        parser.error("--keep already says which stretches of road are held out; leave out --val-km and --test-km")
+    args.geographic |= "areas" in old
 
     segments = find_segments(args.data)
     if args.out is None:
@@ -61,10 +66,10 @@ def main() -> None:
         parts.setdefault(seg.parent.name, []).append(segment_samples(seg, past=16))  # as when the first files were made
     drives = {d: {k: np.concatenate([p[k] for p in ps]) for k in ps[0]} for d, ps in parts.items()}
     info = {d: (float(np.median(v["speed"])) if len(v["speed"]) else 0.0, len(parts[d])) for d, v in drives.items()}
-    split = split_drives(info, args.seed, args.held_out, load_manifest(args.keep)["drives"] if args.keep else None)
-    areas = None
-    if args.geographic:
-        areas = make_areas(REFERENCE_POINT, args.val_km, args.test_km, args.buffer_km)
+    split = split_drives(info, args.seed, args.held_out, old.get("drives"))
+    areas = old.get("areas")
+    if args.geographic and not areas:
+        areas = make_areas(REFERENCE_POINT, args.val_km or (2.0, 4.0), args.test_km or (-2.5, -0.5), args.buffer_km)
     total = {name: sum(len(drives[d]["frame"]) for d in split[name]) for name in SPLITS}
     for name in SPLITS:
         for d in split[name]:
@@ -98,6 +103,8 @@ def main() -> None:
     rule = f"whole drives only; {share} per car and speed group"
     if areas:
         rule += "; val and test only on their own stretch of road, which training never comes near"
+    if old:
+        rule += f"; extends {args.keep.name}, whose held-out drives stay"
     manifest = {
         "rule": rule, "seed": args.seed, "minutes": minutes, **({"areas": areas} if areas else {}), "drives": split, "cars": cars, "typical_speed_mps": round(typical, 2), "stats": stats,
     }
