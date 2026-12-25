@@ -82,6 +82,34 @@ class TorchEngine:
             torch.cuda.synchronize()
 
 
+def for_onnx_runtime(file: Path) -> bytes:
+    """The ONNX file with its averages working in fp32. Only changes fp16 files.
+
+    ONNX Runtime adds up everything before it divides, in the number type of the file. The first
+    average here covers 64 x 128 = 8,192 numbers, their sum can pass fp16's limit of 65,504, and the
+    result is infinity, then NaN. PyTorch and TensorRT don't have this problem, and the extra
+    conversions slow TensorRT down, so the file itself stays as it is.
+    """
+    import onnx
+    from onnx import TensorProto, helper
+
+    model = onnx.load(str(file))
+    if all(t.data_type != TensorProto.FLOAT16 for t in model.graph.initializer):
+        return file.read_bytes()
+    nodes = []
+    for node in model.graph.node:
+        if node.op_type != "ReduceMean":
+            nodes.append(node)
+            continue
+        source, answer = node.input[0], node.output[0]
+        node.input[0], node.output[0] = f"{source}_fp32_for_{answer}", f"{answer}_fp32"
+        nodes += [helper.make_node("Cast", [source], [node.input[0]], to=TensorProto.FLOAT), node,
+                  helper.make_node("Cast", [node.output[0]], [answer], to=TensorProto.FLOAT16)]
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    return model.SerializeToString()
+
+
 class OnnxEngine:
     def __init__(self, folder: Path, precision: str, allow_cpu: bool = False):
         import onnxruntime as ort
@@ -90,7 +118,7 @@ class OnnxEngine:
             ort.preload_dlls()  # use the CUDA libraries that came with PyTorch
         wanted = ["CUDAExecutionProvider"] if "CUDAExecutionProvider" in ort.get_available_providers() else []
         self.encoder, self.head = (
-            ort.InferenceSession(str(folder / f"{part}_{precision}.onnx"), providers=[*wanted, "CPUExecutionProvider"])
+            ort.InferenceSession(for_onnx_runtime(folder / f"{part}_{precision}.onnx"), providers=[*wanted, "CPUExecutionProvider"])
             for part in ("encoder", "head"))
         provider = self.encoder.get_providers()[0]
         if provider != "CUDAExecutionProvider" and not allow_cpu:
@@ -266,31 +294,6 @@ class LivePredictor:
         return self.engine.decide([self.features[-1 - back] for back in HISTORY], speed)
 
 
-def average_in_fp32(file: Path) -> None:
-    """Make the averages of an fp16 ONNX file work in fp32, and hand their answer back as fp16.
-
-    ONNX Runtime adds up everything before it divides, in the number type of the file. The first
-    average here covers 64 x 128 = 8,192 numbers, their sum can pass fp16's limit of 65,504, and the
-    result is infinity, then NaN. PyTorch and TensorRT gave good answers without this.
-    """
-    import onnx
-    from onnx import TensorProto, helper
-
-    model = onnx.load(str(file))
-    nodes = []
-    for node in model.graph.node:
-        if node.op_type != "ReduceMean":
-            nodes.append(node)
-            continue
-        source, answer = node.input[0], node.output[0]
-        node.input[0], node.output[0] = f"{source}_fp32_for_{answer}", f"{answer}_fp32"
-        nodes += [helper.make_node("Cast", [source], [node.input[0]], to=TensorProto.FLOAT), node,
-                  helper.make_node("Cast", [node.output[0]], [answer], to=TensorProto.FLOAT16)]
-    del model.graph.node[:]
-    model.graph.node.extend(nodes)
-    onnx.save(model, str(file))
-
-
 def export_onnx(model: PathNet, folder: Path) -> dict[str, Path]:
     """Write encoder and head, each as fp32 and fp16. Shapes come from the model's own config."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -311,8 +314,6 @@ def export_onnx(model: PathNet, folder: Path) -> dict[str, Path]:
             path = folder / f"{part}_{precision}.onnx"
             torch.onnx.export(module, inputs, str(path), input_names=names, output_names=outputs, opset_version=18,
                               dynamo=True, external_data=False, verbose=False)
-            if precision == "fp16":
-                average_in_fp32(path)
             files[path.stem] = path
     (folder / "model.json").write_text(json.dumps(asdict(config), indent=2) + "\n")
     return files

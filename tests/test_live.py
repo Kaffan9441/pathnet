@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from pathnet.live import (
-    LivePredictor, OnnxEngine, TorchEngine, export_onnx, layer_types, onnx_precision, precision_text,
+    LivePredictor, OnnxEngine, TorchEngine, export_onnx, for_onnx_runtime, layer_types, onnx_precision, precision_text,
 )
 from pathnet.model import ModelConfig, PathNet
 from pathnet.preprocess import OUT_H, OUT_W
@@ -98,15 +98,19 @@ def test_precision_label_says_what_was_really_built():
     assert precision_text(layer_types('{"Layers": ["only", "names"]}'), "fp16") == "not verified"
 
 
-def test_the_fp16_files_average_in_fp32(tmp_path):
+def test_onnx_runtime_averages_in_fp32(tmp_path):
     """FP16 stops at 65,504. An average adds up thousands of numbers first, and ONNX Runtime does that
     sum in FP16, so on the GPU it overflowed and every path came out as NaN."""
     onnx = pytest.importorskip("onnx")
     pytest.importorskip("onnxscript")
     files = export_onnx(fake_model(pair_gap=2), tmp_path)
-    graph = onnx.load(files["encoder_fp16"]).graph
-    averages = [n for n in graph.node if n.op_type == "ReduceMean"]
-    casts = {n.output[0]: n.attribute[0].i for n in graph.node if n.op_type == "Cast"}
-    assert averages
-    assert all(casts.get(n.input[0]) == onnx.TensorProto.FLOAT for n in averages)
-    onnx.checker.check_model(onnx.load(files["encoder_fp16"]), full_check=True)
+
+    def averages(model):
+        casts = {n.output[0]: n.attribute[0].i for n in model.graph.node if n.op_type == "Cast"}
+        return [casts.get(n.input[0]) for n in model.graph.node if n.op_type == "ReduceMean"]
+
+    changed = onnx.load_from_string(for_onnx_runtime(files["encoder_fp16"]))
+    onnx.checker.check_model(changed, full_check=True)
+    assert set(averages(changed)) == {onnx.TensorProto.FLOAT}
+    assert set(averages(onnx.load(files["encoder_fp16"]))) == {None}  # TensorRT gets the plain file
+    assert for_onnx_runtime(files["encoder_fp32"]) == files["encoder_fp32"].read_bytes()
