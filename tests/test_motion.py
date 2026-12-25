@@ -7,12 +7,13 @@ import numpy as np
 import pytest
 import torch
 
+import pathnet.training as training
 from pathnet.dataset import PLAYBACK_RATES, PathDataset
-from pathnet.model import ModelConfig, PathNet, widen_first_conv
+from pathnet.model import BACKBONES, ModelConfig, PathNet, widen_first_conv
 from pathnet.preprocess import OUT_H, OUT_W
 from pathnet.samples import HISTORY
 from pathnet.training import TrainConfig, changed_settings, step
-from tests.test_learning import make_segment
+from tests.test_learning import _tiny_backbone, make_segment
 
 PAIRS = ModelConfig(pair_gap=2, speed_head=True)
 
@@ -67,9 +68,9 @@ def test_faster_playback_matches_a_car_that_really_drives_faster(tmp_path, rate)
 def test_played_examples_keep_frames_speed_and_path_together(tmp_path):
     make_segment(tmp_path, "car|a", n=300, speed=10.0)
     data = PathDataset(tmp_path, ["car|a"], pair_gap=2, change_speed=1.0)
-    torch.manual_seed(0)
     seen = set()
-    for _ in range(40):
+    for epoch in range(40):
+        data.set_epoch(epoch)
         item = data[60]
         rate = (int(item["frames"][-1, 0, 0, 0]) - int(item["frames"][-1, 0, 0, 3])) / 2
         assert float(item["speed"]) == pytest.approx(10.0 * rate, rel=1e-4)
@@ -134,3 +135,36 @@ def test_old_checkpoints_still_load_and_resume():
     assert changed_settings(v1, TrainConfig(model=PAIRS)) == ["model"]
     old = PathNet(ModelConfig(**v1["model"]), pretrained=False)
     assert "head.speed.weight" not in old.state_dict()
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_a_stopped_run_continues_exactly_as_if_it_never_stopped(tmp_path, monkeypatch, workers):
+    """With everything that uses chance switched on, and with separate loader processes."""
+    for drive in ("car|a", "car|b"):
+        make_segment(tmp_path, drive, n=300)
+    monkeypatch.setitem(BACKBONES, "efficientnet_b0", (_tiny_backbone, None, 1280))
+    split = {"drives": {"train": ["car|a"], "val": ["car|b"]}}
+    config = TrainConfig(model=ModelConfig(pair_gap=2, speed_head=True, dropout=0.2), epochs=3, samples_per_epoch=16,
+                         batch_size=4, workers=workers, flip=True, augment="strong", average=0.9, change_speed=0.5)
+    real = training.validate
+
+    def run(name, stop_in=None):
+        calls = []
+
+        def validate(*args):
+            calls.append(1)
+            if len(calls) == stop_in:
+                raise KeyboardInterrupt
+            return real(*args)
+
+        monkeypatch.setattr(training, "validate", validate)
+        if stop_in:
+            with pytest.raises(KeyboardInterrupt):
+                training.train(config, tmp_path, split, tmp_path / name)
+        training.train(config, tmp_path, split, tmp_path / name)
+        return torch.load(tmp_path / name / "last.pt", weights_only=True)
+
+    whole, resumed = run("whole"), run("resumed", stop_in=2)
+    for part in ("model", "average"):
+        for k, v in whole[part].items():
+            torch.testing.assert_close(resumed[part][k], v, atol=0, rtol=0, msg=k)

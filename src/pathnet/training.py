@@ -66,6 +66,8 @@ def make_loader(dataset, batch_size, workers, sampler=None) -> DataLoader:
         dataset, batch_size, sampler=sampler, num_workers=workers, drop_last=sampler is not None,
         pin_memory=torch.cuda.is_available(), persistent_workers=workers > 0,
         prefetch_factor=4 if workers else None,
+        # Its own random stream: starting a loader draws a number, and a resumed run starts them again.
+        generator=torch.Generator().manual_seed(0),
     )
 
 
@@ -261,7 +263,8 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
     last, best = out_dir / "last.pt", out_dir / "best.pt"
 
     gap = config.model.pair_gap
-    train_set = PathDataset.from_split(data_root, split, "train", pair_gap=gap, change_speed=config.change_speed)
+    train_set = PathDataset.from_split(data_root, split, "train", pair_gap=gap, change_speed=config.change_speed,
+                                       seed=config.seed)
     val_set = PathDataset.from_split(data_root, split, "val", every=config.val_every, pair_gap=gap)
     log.info("train: %d examples from %d segments; val: %d from %d", len(train_set),
              len(train_set.segments), len(val_set), len(val_set.segments))
@@ -309,6 +312,7 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
     micro_batch, watch = None, SpeedWatch()
     for epoch in range(first_epoch, config.epochs):
         sampler.set_epoch(epoch)
+        train_set.set_epoch(epoch)
         model.train()
         sums, waited, start, tick = {}, 0.0, time.time(), time.time()
         lap, lap_steps = start, 0

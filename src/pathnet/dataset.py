@@ -37,12 +37,14 @@ class PathDataset(Dataset):
     """
 
     def __init__(self, data_root: Path, drives: list[str], every: int = 1, need_frames: bool = True,
-                 areas: dict | None = None, side: str = "train", pair_gap: int = 0, change_speed: float = 0.0):
+                 areas: dict | None = None, side: str = "train", pair_gap: int = 0, change_speed: float = 0.0,
+                 seed: int = 0):
         if not 0 <= pair_gap <= MAX_PAIR_GAP:
             raise ValueError(f"pair_gap can be 0 to {MAX_PAIR_GAP}; examples are not checked for more past than that")
         if change_speed and pair_gap % 2:
             raise ValueError("changing the playback speed needs an even pair_gap, because half speed halves it")
-        self.pair_gap, self.change_speed = pair_gap, change_speed
+        self.pair_gap, self.change_speed, self.seed = pair_gap, change_speed, seed
+        self._epoch = torch.zeros((), dtype=torch.int64).share_memory_()  # seen by the loader's processes too
         wanted = set(drives)
         self.segments: list[Path] = []
         columns: dict[str, list] = {k: [] for k in ("segment", "frame", "position", "history", *FIELDS)}
@@ -82,6 +84,14 @@ class PathDataset(Dataset):
     def __len__(self) -> int:
         return len(self.columns["frame"])
 
+    def set_epoch(self, epoch: int) -> None:
+        self._epoch.fill_(epoch)
+
+    def rate_of(self, i: int) -> float:
+        """Playback speed of example i in this epoch. Depends on nothing else, so a resumed run repeats it."""
+        rng = np.random.default_rng([self.seed, int(self._epoch), i])
+        return float(rng.choice(PLAYBACK_RATES)) if rng.random() < self.change_speed else 1.0
+
     def frames(self, i: int, rate: float = 1.0) -> np.ndarray:
         """The five inputs of example i, oldest first: 5 x 128 x 256 x 3 (6 with pairs), uint8 RGB."""
         seg = int(self.columns["segment"][i])
@@ -110,8 +120,7 @@ class PathDataset(Dataset):
 
     def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
         item, rate = {k: torch.as_tensor(self.columns[k][i]) for k in FIELDS}, 1.0
-        if self.change_speed and torch.rand(()) < self.change_speed:
-            wanted = PLAYBACK_RATES[int(torch.randint(len(PLAYBACK_RATES), ()))]
+        if self.change_speed and (wanted := self.rate_of(i)) != 1.0:
             path = self.path_at_rate(i, wanted)
             if path is not None:
                 rate = wanted
