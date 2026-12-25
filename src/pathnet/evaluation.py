@@ -34,8 +34,9 @@ def claim_test_split(ledger: Path, run: str) -> None:
 def evaluate(split: dict, side: str, data_root: Path, checkpoint: Path | None, every: int = 4,
              batch_size: int = 64, workers: int = 4) -> tuple[dict, dict[str, np.ndarray]]:
     """Returns (report, raw arrays for failure mining)."""
-    data = PathDataset(data_root, split["drives"][side], every=every, need_frames=checkpoint is not None)
-    known = PathDataset(data_root, split["drives"]["train"], every=every, need_frames=False)
+    # Baselines use the same cached segments as the model, so both are scored on the same examples.
+    data = PathDataset.from_split(data_root, split, side, every)
+    known = PathDataset.from_split(data_root, split, "train", every)
     c, k = data.columns, known.columns
     truth, (yaw, pitch) = c["path"], camera_angles(data, split)
 
