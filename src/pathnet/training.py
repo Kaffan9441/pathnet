@@ -31,6 +31,7 @@ class TrainConfig:
     workers: int = 6
     val_every: int = 10  # validate on every 10th frame
     seed: int = 0
+    flip: bool = False  # also train on mirrored examples
     anneal_from: float = 0.0  # metres; > 0 turns on the annealed loss, cooling over the first half of training
 
 
@@ -55,11 +56,7 @@ def make_loader(dataset, batch_size, workers, sampler=None) -> DataLoader:
 
 
 def jitter(frames: torch.Tensor) -> torch.Tensor:
-    """Random brightness and contrast, the same for all five frames of an example.
-
-    No left-right flips: the camera is mounted slightly turned, and a flipped image would
-    show a camera turned the other way.
-    """
+    """Random brightness and contrast, the same for all five frames of an example."""
     b = len(frames)
     shape = (b, 1, 1, 1, 1)
     gain = torch.empty(shape, device=frames.device).uniform_(0.7, 1.3)
@@ -67,21 +64,39 @@ def jitter(frames: torch.Tensor) -> torch.Tensor:
     return (frames.float() * gain + shift).clamp_(0, 255)
 
 
+def mirror_half(frames: torch.Tensor, path: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Mirror a random half of the examples left to right, image and path together.
+
+    The camera is centred on the crop, so a mirrored picture is exactly what a camera turned
+    the same angle the other way would record on a mirrored road, and negating "right" in the
+    path is the right answer for it. The mounting angle needs no separate fix: it is part of
+    both. What does change is the angle's sign, which neither real car has, plus things like
+    driving on the left. That is why this is an option to test and not the default.
+    """
+    chosen = torch.rand(len(path), device=path.device) < 0.5
+    frames = torch.where(chosen.view(-1, 1, 1, 1, 1), frames.flip(3), frames)
+    return frames, torch.where(chosen.view(-1, 1, 1), path * path.new_tensor([1.0, -1.0]), path)
+
+
 def autocast(device: torch.device):
     return torch.autocast(device.type, dtype=torch.float16, enabled=device.type == "cuda")
 
 
 def step(model, scaler, batch, device, micro_batch: int, augment: bool = True,
-         temperature: float = 0.0) -> dict[str, torch.Tensor]:
+         temperature: float = 0.0, flip: bool = False) -> dict[str, torch.Tensor]:
     """Forward and backward for one batch, in pieces of `micro_batch` if it does not fit at once."""
     batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
     total, n = {}, len(batch["path"])
     for i in range(0, n, micro_batch):
         part = {k: v[i:i + micro_batch] for k, v in batch.items()}
-        frames = jitter(part["frames"]) if augment else part["frames"]
+        frames, truth = part["frames"], part["path"]
+        if flip:
+            frames, truth = mirror_half(frames, truth)
+        if augment:
+            frames = jitter(frames)
         with autocast(device):
             paths, scores = model(frames, part["speed"] if model.config.use_speed else None)
-        loss, parts = path_loss(paths, scores, part["path"], model.head.path_std, temperature=temperature)
+        loss, parts = path_loss(paths, scores, truth, model.head.path_std, temperature=temperature)
         share = len(part["path"]) / n
         scaler.scale(loss * share).backward()
         total["wins"] = total.get("wins", 0) + parts.pop("wins")
@@ -90,8 +105,48 @@ def step(model, scaler, batch, device, micro_batch: int, augment: bool = True,
     return total
 
 
+class SpeedWatch:
+    """Warns when training suddenly runs much slower than it has been.
+
+    On Windows with WSL2, filling the GPU's memory does not raise an error. The driver quietly
+    moves the overflow into system RAM and training slows to a crawl.
+    """
+
+    def __init__(self, drop: float = 0.5):
+        self.best, self.drop = 0.0, drop
+
+    def update(self, rate: float) -> bool:
+        slow = rate < self.drop * self.best
+        self.best = max(self.best, rate)
+        return slow
+
+
+def random_state(device: torch.device) -> dict[str, torch.Tensor]:
+    state = {"cpu": torch.get_rng_state()}
+    return state | ({"cuda": torch.cuda.get_rng_state()} if device.type == "cuda" else {})
+
+
+def restore_random_state(state: dict[str, torch.Tensor]) -> None:
+    torch.set_rng_state(state["cpu"])
+    if "cuda" in state:
+        torch.cuda.set_rng_state(state["cuda"])
+
+
 def fit_micro_batch(model, scaler, batch, device) -> int:
-    """Largest piece of a batch that fits in GPU memory, found by trying."""
+    """Largest piece of a batch that fits in GPU memory, found by trying.
+
+    Leaves no trace: random state and BatchNorm averages are put back, so a resumed run (which
+    tries again) stays identical to one that never stopped.
+    """
+    before = random_state(device), {k: v.clone() for k, v in model.named_buffers()}
+    size = _try_sizes(model, scaler, batch, device)
+    restore_random_state(before[0])
+    for k, v in model.named_buffers():
+        v.copy_(before[1][k])
+    return size
+
+
+def _try_sizes(model, scaler, batch, device) -> int:
     size = len(batch["path"])
     while True:
         try:
@@ -186,31 +241,35 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
     first_epoch, best_ade = 0, math.inf
     if resume is not None:
         settings = json.loads(resume["train_config"])
-        if settings != asdict(config):
-            changed = [k for k in settings if settings[k] != asdict(config).get(k)]
+        now = json.loads(json.dumps(asdict(config)))
+        changed = [k for k in now if settings.get(k, getattr(TrainConfig(), k)) != now[k]]  # new options: default
+        if changed:
             raise ValueError(f"{last} was trained with other settings ({changed}); use a new --run name")
         model.load_state_dict(resume["model"])
         optimizer.load_state_dict(resume["optimizer"])
         schedule.load_state_dict(resume["schedule"])
         scaler.load_state_dict(resume["scaler"])
+        if "random_state" in resume:  # older checkpoints do not have it
+            restore_random_state(resume["random_state"])
         first_epoch, best_ade = resume["epoch"] + 1, resume["best_ade"]
         log.info("resuming at epoch %d (best so far %.3f m)", first_epoch, best_ade)
 
     if first_epoch >= config.epochs:
         return best
     log_file = (out_dir / "log.jsonl").open("a")
-    micro_batch = None
+    micro_batch, watch = None, SpeedWatch()
     for epoch in range(first_epoch, config.epochs):
         sampler.set_epoch(epoch)
         model.train()
         sums, waited, start, tick = {}, 0.0, time.time(), time.time()
+        lap, lap_steps = start, 0
         for i, batch in enumerate(loader):
             waited += time.time() - tick
             if micro_batch is None:
                 micro_batch = fit_micro_batch(model, scaler, batch, device)
                 log.info("batch of %d in pieces of %d", config.batch_size, micro_batch)
             temperature = temperature_at((epoch * len(loader) + i) / total_steps, config.anneal_from)
-            parts = step(model, scaler, batch, device, micro_batch, temperature=temperature)
+            parts = step(model, scaler, batch, device, micro_batch, temperature=temperature, flip=config.flip)
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             scaler.step(optimizer)
@@ -226,6 +285,11 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
                 took = time.time() - start
                 rate = (i + 1) * config.batch_size / took
                 left = (total_steps - epoch * len(loader) - i - 1) * config.batch_size / rate / 3600
+                recent = (i + 1 - lap_steps) * config.batch_size / max(time.time() - lap, 1e-9)
+                lap, lap_steps = time.time(), i + 1
+                if watch.update(recent):
+                    log.warning("SLOW: %.0f examples/s, down from %.0f. On WSL2 this usually means GPU memory is "
+                                "full and spilling into RAM: check nvidia-smi for another job", recent, watch.best)
                 log.info("epoch %d step %d/%d loss %.4f | %.0f examples/s, %.0f%% waiting for data, %.1f h left",
                          epoch, i + 1, len(loader), mean_loss, rate, 100 * waited / took, left)
             tick = time.time()
@@ -248,5 +312,6 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
         if is_best:
             save_checkpoint(best, **weights)
         save_checkpoint(last, **weights, optimizer=optimizer.state_dict(), schedule=schedule.state_dict(),
-                        scaler=scaler.state_dict(), best_ade=best_ade, train_config=json.dumps(asdict(config)))
+                        scaler=scaler.state_dict(), best_ade=best_ade, train_config=json.dumps(asdict(config)),
+                        random_state=random_state(device))
     return best

@@ -6,12 +6,13 @@ import numpy as np
 import pytest
 import torch
 
+import pathnet.training as training
 from pathnet.dataset import EpochSampler, PathDataset
 from pathnet.loss import path_loss
-from pathnet.model import ModelConfig, PathNet
+from pathnet.model import BACKBONES, ModelConfig, PathNet
 from pathnet.preprocess import CACHE_NAME, OUT_H, OUT_W
 from pathnet.samples import HISTORY
-from pathnet.training import TrainConfig, load_model, temperature_at, train
+from pathnet.training import TrainConfig, load_model, temperature_at
 
 ONES = torch.ones(30, 2)
 
@@ -158,33 +159,80 @@ def test_speed_input_changes_the_answer():
 
 # --- training loop --------------------------------------------------------------
 
-def test_training_resumes_where_it_stopped(tmp_path, monkeypatch):
+@pytest.fixture
+def tiny(tmp_path, monkeypatch):
+    """Two fake drives, a tiny backbone, and a function that trains on them (and may crash)."""
     for drive in ("car|a", "car|b"):
         make_segment(tmp_path, drive)
+    monkeypatch.setitem(BACKBONES, "efficientnet_b0", (_tiny_backbone, None, 1280))
     split = {"drives": {"train": ["car|a"], "val": ["car|b"]}}
-    config = TrainConfig(epochs=3, samples_per_epoch=8, batch_size=4, workers=0)
-    monkeypatch.setitem(__import__("pathnet.model", fromlist=["BACKBONES"]).BACKBONES,
-                        "efficientnet_b0", (_tiny_backbone, None, 1280))
 
-    import pathnet.training as training
-    real, calls = training.validate, []
+    def run(name, crash_in_epoch=None, **changes):
+        settings = {"epochs": 3, "samples_per_epoch": 8, "batch_size": 4, "workers": 0} | changes
+        config, real, calls = TrainConfig(**settings), training.validate, []
 
-    def crash_in_second_epoch(*args):
-        calls.append(1)
-        if len(calls) == 2:
-            raise KeyboardInterrupt
-        return real(*args)
+        def validate(*args):
+            calls.append(1)
+            if crash_in_epoch is not None and len(calls) == crash_in_epoch + 1:
+                raise KeyboardInterrupt
+            return real(*args)
 
-    monkeypatch.setattr(training, "validate", crash_in_second_epoch)
+        monkeypatch.setattr(training, "validate", validate)
+        try:
+            return training.train(config, tmp_path, split, tmp_path / name)
+        finally:
+            monkeypatch.setattr(training, "validate", real)
+
+    run.root = tmp_path
+    return run
+
+
+def test_stopping_and_rerunning_gives_exactly_the_same_model(tiny):
+    tiny("whole")
     with pytest.raises(KeyboardInterrupt):
-        train(config, tmp_path, split, tmp_path / "run")
-    best = train(config, tmp_path, split, tmp_path / "run")  # same command again
-
-    epochs = [json.loads(line)["epoch"] for line in (tmp_path / "run/log.jsonl").read_text().splitlines()]
+        tiny("stopped", crash_in_epoch=1)
+    tiny("stopped")  # same command again
+    a, b = (torch.load(tiny.root / n / "last.pt", weights_only=True) for n in ("whole", "stopped"))
+    for k in a["model"]:
+        assert torch.equal(a["model"][k], b["model"][k]), k  # weights and BatchNorm averages
+    epochs = [json.loads(line)["epoch"] for line in (tiny.root / "stopped/log.jsonl").read_text().splitlines()]
     assert epochs == [0, 1, 2]
-    assert load_model(best).config == config.model
+
+
+def test_resuming_with_other_settings_is_refused(tiny):
+    best = tiny("run")
+    assert load_model(best).config == ModelConfig()
     with pytest.raises(ValueError, match="other settings"):
-        train(TrainConfig(epochs=9, samples_per_epoch=8, batch_size=4, workers=0), tmp_path, split, tmp_path / "run")
+        tiny("run", epochs=9)
+
+
+def test_checkpoints_from_before_new_options_still_resume(tiny):
+    with pytest.raises(KeyboardInterrupt):
+        tiny("old", crash_in_epoch=1)
+    path = tiny.root / "old/last.pt"
+    state = torch.load(path, weights_only=True)
+    del state["random_state"]
+    settings = json.loads(state["train_config"])
+    del settings["flip"]
+    torch.save(state | {"train_config": json.dumps(settings)}, path)
+    tiny("old")
+    assert torch.load(path, weights_only=True)["epoch"] == 2
+
+
+def test_mirroring_flips_image_and_path_together():
+    torch.manual_seed(0)
+    frames = torch.zeros(64, 5, 4, 6, 3)
+    frames[:, :, :, 0] = 1.0  # bright left edge
+    path = torch.ones(64, 30, 2)
+    out, mirrored = training.mirror_half(frames, path)
+    flipped = out[:, 0, 0, -1, 0] == 1.0
+    assert 10 < flipped.sum() < 54
+    assert torch.equal(mirrored[:, 0, 1] == -1.0, flipped) and (mirrored[..., 0] == 1.0).all()
+
+
+def test_speed_watch_warns_on_a_sharp_drop_only():
+    watch = training.SpeedWatch()
+    assert [watch.update(r) for r in (50, 200, 150, 60, 190)] == [False, False, False, True, False]
 
 
 def _tiny_backbone(weights=None):
