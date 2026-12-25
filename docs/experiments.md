@@ -111,3 +111,17 @@ The rule at the top gives a tie between runs 2 and 4. They have the same setting
 - **Speed is where it loses:** 1.02 m along the road against 0.19 m for the network that is told the speed.
 - **Sharp curves are its weak spot** (under 500 m radius, 452 examples): 1.02 m sideways against 0.63 m.
 - **The test score is better than the validation score (0.50 against 0.58).** 79% of the test examples are above 90 km/h, which is what the model does best.
+
+## How much is luck?
+
+Run 5 is the final model trained again with `--seed 1` and nothing else changed. It was scored on validation only, after the final test, and it changes neither the final model nor its test score.
+
+| Validation set | Final model | Same settings, other seed | Difference in score |
+| --- | ---: | ---: | ---: |
+| 20 drives (8,359 examples) | 0.58 (sideways 0.26) | 0.60 (sideways 0.28) | 3% |
+| 6 drives (3,099 examples) | 0.91 (sideways 0.36) | 0.97 (sideways 0.42) | 7% |
+
+- **The 5% rule was too tight for the 6-drive stretch.** Luck alone moved the score by 7% there, so a small win on it means nothing.
+- **The two big differences are safe.** Frame pairs with speed training were 35% better than the control, and more data was 24% better on the 20 drives.
+- **Sharp curves vary most:** 0.85 m sideways with one seed and 1.12 m with the other, on the 6 drives' 570 sharp-curve examples.
+- This is one repeat, so it shows roughly how big luck is and no more.
