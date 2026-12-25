@@ -16,7 +16,7 @@ from torch.utils.data import DataLoader
 from pathnet.augment import strong
 from pathnet.dataset import EpochSampler, PathDataset
 from pathnet.loss import path_loss
-from pathnet.metrics import MOVING, path_errors, pick
+from pathnet.metrics import MOVING, new_road_score, path_errors, pick
 from pathnet.model import ModelConfig, PathNet
 
 log = logging.getLogger(__name__)
@@ -234,7 +234,7 @@ def validate(model, dataset, loader, device) -> dict[str, float]:
     for name, p in chosen.items():
         errors = path_errors(p, truth)
         out |= {f"{name}/{k}": round(float(errors[k][moving].mean()), 4) for k in ("ade", "along", "sideways", "at_3s", "sideways_3s")}
-        out[f"{name}/score"] = round(math.sqrt(out[f"{name}/along"] * out[f"{name}/sideways"]), 4)  # docs/experiments.md
+        out[f"{name}/score"] = round(new_road_score(out[f"{name}/along"], out[f"{name}/sideways"]), 4)
         # Speed the path implies over its first 0.5 s, against the car's speed (m/s).
         implied = np.linalg.norm(p[moving, 4], axis=-1) / 0.5
         out[f"{name}/speed"] = round(float(np.abs(implied - dataset.columns["speed"][moving]).mean()), 3)

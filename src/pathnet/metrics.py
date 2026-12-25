@@ -105,20 +105,28 @@ def slices(truth, speed, drives, on_known_road=None) -> dict[str, np.ndarray]:
     return out | {f"drive: {d}": moving & (drives == d) for d in np.unique(drives)}
 
 
+def new_road_score(along: float, sideways: float) -> float:
+    """The one number that decides between runs: see docs/experiments.md. Takes averages, in metres."""
+    return float(np.sqrt(along * sideways))
+
+
 def summarize(predictions: dict[str, np.ndarray], truth, masks) -> dict:
     """{method: {slice: {"n": ..., "ade": ..., "at_1s": ...}}}, averages over examples."""
     out = {}
     for method, paths in predictions.items():
         errors = path_errors(paths, truth)
-        out[method] = {
-            name: {"n": int(m.sum())} | {k: round(float(v[m].mean()), 3) for k, v in errors.items()}
-            for name, m in masks.items() if m.any()
-        }
+        out[method] = {}
+        for name, m in masks.items():
+            if m.any():
+                row = {k: float(v[m].mean()) for k, v in errors.items()}
+                row = {"score": new_road_score(row["along"], row["sideways"])} | row
+                out[method][name] = {"n": int(m.sum())} | {k: round(v, 3) for k, v in row.items()}
     return out
 
 
 def table(summary: dict, slice_name: str = "all moving") -> str:
-    columns = ["ade", "along", "sideways", "at_1s", "at_2s", "at_3s"]
+    # score = square root of along x sideways, the number that decides between runs (docs/experiments.md).
+    columns = ["score", "ade", "along", "sideways", "at_1s", "at_2s", "at_3s"]
     # ade = average over the 3 s path; along/sideways split it by direction; all in metres.
     lines = [f"| {slice_name} | " + " | ".join(columns) + " |", "|---" * (len(columns) + 1) + "|"]
     lines += [f"| {method} | " + " | ".join(f"{rows[slice_name][c]:.2f}" for c in columns) + " |"
