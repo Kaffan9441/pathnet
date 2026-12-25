@@ -7,6 +7,7 @@ license = "MIT"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "torch==2.14.1",
+    "torchvision==0.29.1",
     "numpy",
     "opencv-python",
     "av",
@@ -30,6 +31,7 @@ explicit = true
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
