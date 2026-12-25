@@ -1,7 +1,8 @@
 """PyTorch dataset over the cached frames.
 
 Frames stay on disk and are memory-mapped, because the full cache (~69 GB) is far bigger than
-RAM. One example reads five 98 KB frames from the disk (or from the system's file cache).
+RAM. One example reads five 98 KB frames from the disk (or from the system's file cache), or
+five close pairs when the model compares neighbouring frames.
 """
 
 import logging
@@ -12,20 +13,34 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset, Sampler
 
+from pathnet.labels import FPS, HORIZON_S, N_POINTS, future_path
 from pathnet.preprocess import CACHE_NAME, cache_is_valid
-from pathnet.samples import HISTORY, find_segments, segment_samples
+from pathnet.samples import FUTURE, HISTORY, MAX_TIME_ERROR, find_segments, segment_samples
 from pathnet.splits import in_area
 
 log = logging.getLogger(__name__)
 MAX_OPEN = 64  # memory-mapped files each loader process keeps open
 FIELDS = ("path", "speed", "yaw_rate")
+PLAYBACK_RATES = (0.5, 1.5, 2.0)  # with an even pair_gap, every step is a whole number of frames
+MAX_PLAYED_SPEED = 45.0  # m/s; do not invent speeds no car in the data comes near
 
 
 class PathDataset(Dataset):
-    """Examples from the given drives: five frames in, the car's true path out."""
+    """Examples from the given drives: five frames in, the car's true path out.
+
+    pair_gap > 0 adds, to each of the five, the frame that many frames earlier (6 channels).
+
+    change_speed is the share of examples played at another speed (training only). A clip played
+    twice as fast looks like driving the same road twice as fast, and the label is read from the
+    poses at the same rate. Without this the network can learn "a road like this means 30 m/s"
+    from the scenery, which fails on a new drive. With it, only motion gives the speed away.
+    """
 
     def __init__(self, data_root: Path, drives: list[str], every: int = 1, need_frames: bool = True,
-                 areas: dict | None = None, side: str = "train"):
+                 areas: dict | None = None, side: str = "train", pair_gap: int = 0, change_speed: float = 0.0):
+        if change_speed and pair_gap % 2:
+            raise ValueError("changing the playback speed needs an even pair_gap, because half speed halves it")
+        self.pair_gap, self.change_speed = pair_gap, change_speed
         wanted = set(drives)
         self.segments: list[Path] = []
         columns: dict[str, list] = {k: [] for k in ("segment", "frame", "position", "history", *FIELDS)}
@@ -54,34 +69,62 @@ class PathDataset(Dataset):
             log.warning("%d segments have no valid cache and are left out", no_cache)
         self.columns = {k: np.concatenate(v) for k, v in columns.items()}
         self._open: OrderedDict[int, np.ndarray] = OrderedDict()  # filled separately in each loader process
+        self._poses = [_load_poses(s) for s in self.segments] if change_speed else []
 
     @classmethod
-    def from_split(cls, data_root: Path, split: dict, side: str, every: int = 1, need_frames: bool = True):
+    def from_split(cls, data_root: Path, split: dict, side: str, every: int = 1, need_frames: bool = True,
+                   **options):
         """The examples on one side of a split file."""
-        return cls(data_root, split["drives"][side], every, need_frames, split.get("areas"), side)
+        return cls(data_root, split["drives"][side], every, need_frames, split.get("areas"), side, **options)
 
     def __len__(self) -> int:
         return len(self.columns["frame"])
 
-    def frames(self, i: int) -> np.ndarray:
-        """The five input frames of example i, oldest first: 5 x 128 x 256 x 3, uint8 RGB."""
+    def frames(self, i: int, rate: float = 1.0) -> np.ndarray:
+        """The five inputs of example i, oldest first: 5 x 128 x 256 x 3 (6 with pairs), uint8 RGB."""
         seg = int(self.columns["segment"][i])
         if seg not in self._open:
             self._open[seg] = np.load(self.segments[seg] / CACHE_NAME, mmap_mode="r")
             if len(self._open) > MAX_OPEN:
                 self._open.popitem(last=False)  # close the one unused for longest
         self._open.move_to_end(seg)
-        now = int(self.columns["frame"][i])
-        return np.stack([self._open[seg][now - back] for back in HISTORY])
+        video, now = self._open[seg], int(self.columns["frame"][i])
+        steps = [now - int(back * rate) for back in HISTORY]
+        if not self.pair_gap:
+            return np.stack([video[t] for t in steps])
+        # The first frames of a clip have nothing before them, so they are paired with frame 0.
+        gap = int(self.pair_gap * rate)
+        return np.stack([np.concatenate([video[t], video[max(t - gap, 0)]], axis=-1) for t in steps])
+
+    def path_at_rate(self, i: int, rate: float) -> np.ndarray | None:
+        """True path of example i with its clip played at `rate`, or None if this clip can't give one."""
+        positions, orientations, times = self._poses[int(self.columns["segment"][i])]
+        now, past, future = int(self.columns["frame"][i]), int((max(HISTORY) + self.pair_gap) * rate), int(FUTURE * rate)
+        if self.columns["speed"][i] * rate > MAX_PLAYED_SPEED or now < past or now + future >= len(times):
+            return None
+        span = times[[now, now + future]] - times[[now - past, now]]
+        if np.abs(span - np.array([past, future]) / FPS).max() > MAX_TIME_ERROR:  # dropped frames
+            return None
+        return future_path(positions, orientations, now, HORIZON_S * rate, N_POINTS)[:, :2].astype(np.float32)
 
     def __getitem__(self, i: int) -> dict[str, torch.Tensor]:
-        item = {k: torch.as_tensor(self.columns[k][i]) for k in FIELDS}
-        return item | {"frames": torch.from_numpy(self.frames(i)), "index": torch.tensor(i)}
+        item, rate = {k: torch.as_tensor(self.columns[k][i]) for k in FIELDS}, 1.0
+        if self.change_speed and torch.rand(()) < self.change_speed:
+            wanted = PLAYBACK_RATES[int(torch.randint(len(PLAYBACK_RATES), ()))]
+            path = self.path_at_rate(i, wanted)
+            if path is not None:
+                rate = wanted
+                item = {"path": torch.from_numpy(path), "speed": item["speed"] * rate, "yaw_rate": item["yaw_rate"] * rate}
+        return item | {"frames": torch.from_numpy(self.frames(i, rate)), "index": torch.tensor(i)}
 
     def drive_of(self) -> np.ndarray:
         """Drive name of every example."""
         names = np.array([s.parent.name for s in self.segments])
         return names[self.columns["segment"]]
+
+
+def _load_poses(segment: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    return tuple(np.load(segment / "global_pose" / f"frame_{k}") for k in ("positions", "orientations", "times"))
 
 
 class EpochSampler(Sampler[int]):
