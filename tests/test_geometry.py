@@ -55,3 +55,11 @@ def test_points_behind_camera_are_masked():
     np.testing.assert_array_equal(mask, [True, False, False, False])
     assert uv.shape == (4, 2)
     assert np.all(np.isfinite(uv))  # no divide-by-zero junk even where masked
+
+
+def test_path_on_road_rises_with_a_camera_pitched_down():
+    from pathnet.geometry import path_on_road
+    level = path_on_road(np.array([[10.0, 1.0]]), pitch_deg=0.0)
+    np.testing.assert_allclose(level, [[10.0, 1.0, 1.22]])
+    tilted = path_on_road(np.array([[10.0, 0.0], [20.0, 0.0]]), pitch_deg=3.6)
+    assert (tilted[1, 2] - tilted[0, 2]) / 10 == pytest.approx(-np.tan(np.radians(3.6)))

@@ -42,3 +42,14 @@ def project(points_cam: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     u = FOCAL * X / safe_z + CX
     v = FOCAL * Y / safe_z + CY
     return np.stack([u, v], axis=1), mask
+
+
+def path_on_road(xy: np.ndarray, pitch_deg: float) -> np.ndarray:
+    """N x 2 predicted points (forward, right) -> N x 3 device-frame points on a flat road.
+
+    The model predicts no height. A flat road runs parallel to the direction of travel, which
+    a camera pointing `pitch_deg` down sees rising by tan(pitch) per metre.
+    """
+    xy = np.asarray(xy, dtype=np.float64)
+    z = CAMERA_HEIGHT - np.tan(np.radians(pitch_deg)) * xy[:, 0]
+    return np.column_stack([xy, z])
