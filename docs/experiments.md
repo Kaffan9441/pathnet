@@ -67,6 +67,7 @@ Road that no training drive comes within 300 m of: 6 drives, 3,099 moving exampl
 | 1. `v2-newroads` (control) | 1.41 | 4.56 | 4.43 | 0.45 |
 | 2. `m1b-motion-geo` | **0.91** | **2.19** | **2.06** | **0.40** |
 | 3. `r1-robust-geo` | 1.07 | 2.75 | 2.60 | 0.44 |
+| 4. `m1b-motion-all` | 0.91 | 2.42 | 2.32 | 0.36 |
 | *Camera-free network, told the car's speed* | 0.37 | 0.61 | 0.38 | 0.36 |
 | *Keep turning, told the car's speed* | 0.49 | 0.84 | 0.64 | 0.38 |
 
@@ -74,3 +75,22 @@ Road that no training drive comes within 300 m of: 6 drives, 3,099 moving exampl
 - **Run 3 did not help.** Strong augmentation, flips, averaged weights and dropout together made the score 18% worse than run 2. They were added in one step, so this doesn't say which of them hurt.
 - **The baselines that are told the car's speed are still clearly better.** The video models have to work speed out from pixels.
 - **Where the camera helps, and where it doesn't.** Above 90 km/h, run 2 is 0.25 m off sideways and the camera-free network 0.32 m. On sharp curves it is the other way round: 0.97 m against 0.62 m.
+- **Run 4 ties with run 2 here.** 3.3 times more training video, all from the same road, made steering better (0.36 m against 0.40) and speed worse (2.32 m against 2.06). The two cancel out in the score.
+
+## Choosing the final model
+
+Written on 25 December 2026, before anything was scored on the test side.
+
+The rule at the top gives a tie between runs 2 and 4. They have the same settings and differ only in training data, so "keep the simpler setup" doesn't decide it. **I broke the tie after seeing the validation numbers below, which the rule did not plan for.** `splits/geographic-all.json` has more validation drives on the same held-out road: 20 instead of 6, 8,359 moving examples.
+
+| Run | New-road score | Average error | Along the road | Sideways |
+| --- | ---: | ---: | ---: | ---: |
+| 1. `v2-newroads` (control) | 1.25 | 3.52 | 3.40 | 0.46 |
+| 2. `m1b-motion-geo` | 0.76 | 1.50 | 1.33 | 0.44 |
+| 4. `m1b-motion-all` | **0.58** | **1.41** | **1.33** | **0.26** |
+| *Camera-free network, told the car's speed* | 0.36 | 0.68 | 0.22 | 0.57 |
+| *Keep turning, told the car's speed* | 0.57 | 1.01 | 0.42 | 0.78 |
+
+- **The final model is run 4, `m1b-motion-all`.** Its score is 24% lower than run 2's, and nearly all of that is steering.
+- **This comparison leans a little towards run 4,** because its best epoch was chosen on these same drives. Its last six epochs score between 0.58 and 0.64 in the training log, so the choice of epoch can't explain a gap this big.
+- **The test side is still untouched,** so its score is fair however the choice was made here. It is scored once, on `splits/geographic-all.json` (21 drives, 37 minutes), with the most confident path, as validation chose.
