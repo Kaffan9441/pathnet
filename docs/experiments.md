@@ -73,3 +73,4 @@ Road that no training drive comes within 300 m of: 6 drives, 3,099 moving exampl
 - **Run 2 wins.** Its score is 35% lower than the control's, and nearly all of that is speed: the error along the road fell from 4.43 to 2.06 m. Steering improved only a little.
 - **Run 3 did not help.** Strong augmentation, flips, averaged weights and dropout together made the score 18% worse than run 2. They were added in one step, so this doesn't say which of them hurt.
 - **The baselines that are told the car's speed are still clearly better.** The video models have to work speed out from pixels.
+- **Where the camera helps, and where it doesn't.** Above 90 km/h, run 2 is 0.25 m off sideways and the camera-free network 0.32 m. On sharp curves it is the other way round: 0.97 m against 0.62 m.
