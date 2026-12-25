@@ -14,7 +14,7 @@ A resume project aimed at Tesla Autopilot roles. Shows the core skills of a came
 
 ## Non-goals
 - Controlling a real car, or anything presented as driving-safe.
-- City driving, lanes, objects, traffic lights (the data is highway-only; the README says so).
+- City driving, lanes, objects, traffic lights. The data is mostly highway, with some city streets and traffic lights at the ends of the commute.
 - Multi-camera, bird's-eye view, simulator driving, custom CUDA kernels (v2+).
 
 ## Anti-goals (would make this a failure even if it runs)
@@ -26,7 +26,7 @@ A resume project aimed at Tesla Autopilot roles. Shows the core skills of a came
 - Hardware: RTX 3060 Ti (8 GB) for training and inference; Macs for reading and writing.
 - Setup: Ubuntu 24.04 in WSL2 on Windows (11 GB RAM for WSL); code and data live in the Linux filesystem, not /mnt/c.
 - 8 GB of GPU memory limits batch size and image size; plan on mixed precision and modest input resolution.
-- Data: comma2k19 (33 h of highway driving, 2019 one-minute segments, ~10 GB chunks, MIT license). v1 uses chunk 1, more if time allows.
+- Data: comma2k19 (MIT license). The whole dataset is 33 h in 2019 one-minute segments, split into ~10 GB chunks. v1 uses chunks 1-3: 584 segments, 9.7 h, of which 438 segments (7.3 h) are for training. That is two cars on one ~18 km stretch of road.
 - Two days, solo, AI writes most code; Affan must understand and be able to explain every part.
 
 ## Approaches considered
@@ -37,8 +37,8 @@ A resume project aimed at Tesla Autopilot roles. Shows the core skills of a came
 ## Design
 - **Labels (self-supervised):** for each frame at time t, take the car's recorded global poses for t..t+3 s, transform into the camera frame at t, resample to 30 points. No human labels.
 - **Splits:** by whole drive (route, e.g. `b0c9d2329ad1606b|2018-07-27--06-50-48`), never by segment or frame. All one-minute segments of a drive go to the same split: neighbouring segments share road, weather, light and traffic, so splitting a drive across train and test would leak and inflate the test score.
-- **Input:** last ~1 s of frames (e.g. 5 frames at 5 Hz), resized and normalized.
-- **Model:** pretrained image backbone (e.g. EfficientNet/RegNet class) per frame, temporal fusion (small GRU or 1D conv), head outputting K=3–5 paths (30 x,y points each) + K confidences. Interface is swappable.
+- **Input:** 5 frames covering the last 0.8 s (frames i-16, i-12, i-8, i-4, i), cropped to 256 x 128.
+- **Model:** pretrained image backbone (e.g. EfficientNet/RegNet class) per frame, temporal fusion (two 1D convolutions), head outputting K=3–5 paths (30 x,y points each) + K confidences. Interface is swappable.
 - **Loss:** winner-takes-all on the closest path (L1/L2) + cross-entropy on which path was closest.
 - **Metrics:** average displacement error, error at 1/2/3 s, for the best path and the most-confident path; same for the baseline. Sliced by curvature and speed bins.
 - **Failure mining:** rank held-out clips by error; export the top 20 with overlays.

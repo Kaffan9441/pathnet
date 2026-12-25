@@ -78,6 +78,8 @@ Each comma2k19 segment folder has `global_pose/`: `frame_times` (seconds), `fram
 
 ### Measured (chunk 1)
 
+> Chunk 3 was recorded with a second car whose camera is mounted differently. The angles below are for the first car only. See "Camera angles" in Step 3B.
+
 - comma2k19 has no separate camera calibration. It does not need one for labels: the recorded poses are of the camera itself (README: "global poses of camera", axes forward, right, down), so labels are already in the camera's own frame, tilt included. No change to `geometry.py`.
 - Direction of travel as seen by the camera (median over 25,383 moving, near-straight frames, first 0.5 s of each path): **yaw +0.6°** (motion appears slightly right) and **pitch +3.6°** (motion appears to go up, i.e. the camera points about 3.6° down).
 - Consequence: the "keep driving straight" baseline must go straight along the direction of travel, not along the camera's x axis. At 90 m, 3.6° is about 5.7 m of error.
@@ -111,3 +113,163 @@ To draw a path on a cached frame: project with `geometry.project` as before, the
 Never in git, never under `/mnt/c`.
 
 **Done when:** `pytest` passes, all chunk 1 segments are cached (or listed as skipped with a reason), and `outputs/step3a_crops.png` shows crops from 3 drives including the night curve.
+
+---
+
+## Step 3B: Split by drive, and the loader
+
+Why: the claim "works on drives it has never seen" is only true if no piece of a test drive was used in training.
+
+### Files
+
+- `src/pathnet/splits.py`: whole drives only. Drives are grouped by car and by speed, and each group gives one drive to validation and one to test, so both sides see slow traffic, fast highway and both cars.
+- `src/pathnet/samples.py`: which frames can be used. A frame needs 16 frames of past and 60 of future with **no dropped frames** in between. Some segments have gaps in their clock; there, "60 frames later" is more than 3 s later and the label would be wrong. Paths that are not finite or imply more than 60 m/s are dropped too.
+- `src/pathnet/dataset.py`: reads frames i-16, i-12, i-8, i-4 and i from the memory-mapped cache.
+- `scripts/make_split.py`: writes the committed split files.
+- `scripts/bench_loader.py`: examples per second from disk, without a model.
+
+### Two split files
+
+| | `splits/chunks1-3.json` | `splits/geographic.json` |
+| --- | --- | --- |
+| Held out | 6 validation and 6 test drives | the same drives, **and** two stretches of road |
+| Training | 51 drives, 405 min | the same drives minus those stretches, 278 min |
+| Validation / test | 66 / 70 min | 12 / 13 min |
+| Question it answers | does it work on a new day and new traffic? | does it work on a road it has never seen? |
+
+All these drives are commutes on one ~18 km road, so in the first split almost all of the validation and test road was also driven in training. A score from it must say so. In the second split, no scored frame is within 15 m of a training frame, and training stays 300 m away from the held-out stretches.
+
+### Camera angles
+
+Direction of travel as each camera sees it, measured on training drives:
+
+| Car | Chunks | Yaw | Pitch |
+| --- | --- | --- | --- |
+| `b0c9d2329ad1606b` | 1, 2 | +0.66° | +3.66° |
+| `99c94dc769b5d96e` | 3 | +0.40° | +1.80° |
+
+Baselines and drawings use the angles of the car in question.
+
+**Done when:** `pytest` passes and `scripts/make_split.py` reproduces the committed file.
+
+---
+
+## Step 4: Baselines
+
+Why: a number like "1 m of error" means nothing until you know what a simple rule scores.
+
+- `src/pathnet/baseline.py`
+  - `straight_known_speed`: straight along the direction of travel at the measured speed.
+  - `turn_known_speed`: keeps the measured speed and turn rate.
+  - `straight_typical_speed`: straight at the average training speed. Like the model, it is not told the speed.
+- `src/pathnet/ego_mlp.py`: a small network that sees the last 0.8 s of measured speed and turn rate and **no image**. If the video model does not beat it anywhere, the camera is adding nothing.
+
+The measured speed comes from the recorded GPS/motion-sensor poses, averaged over the last 0.2 s, never the future. The model has to work speed out from pixels, so the known-speed baselines have an advantage and will probably win on average error. The fair test of vision is **sideways error on curves**.
+
+### Measured (validation drives, moving frames, average error in metres)
+
+| | total | along the road | sideways | sideways, gentle curves |
+| --- | --- | --- | --- | --- |
+| straight, known speed | 1.05 | 0.59 | 0.64 | 1.23 |
+| turn, known speed | 0.74 | 0.57 | 0.31 | 0.35 |
+| motion only, no camera | 0.47 | 0.28 | 0.29 | 0.34 |
+| straight, typical speed | 11.97 | 11.84 | 0.67 | 0.76 |
+
+**Done when:** `scripts/evaluate.py --baselines-only` prints these.
+
+---
+
+## Step 5: The model
+
+- `src/pathnet/model.py`: each frame goes through a pretrained EfficientNet-B0 and becomes 256 numbers. Two 1D convolutions over the five frames combine them. The output is 5 paths of 30 points and a score for each.
+- `src/pathnet/loss.py`: **winner-takes-all**. Only the path closest to the truth is corrected (the others get 5% of the push so they cannot die). Correcting all five would make them all the same average path.
+
+**Known behaviour:** the winner is picked by distance in metres, and most of that distance is speed. So the five paths specialise in different speeds, not in "stay" and "change lane".
+
+**Done when:** `scripts/overfit.py` memorises a handful of examples (error falls by 90%). If it cannot, the labels, loss or gradients are broken.
+
+---
+
+## Step 6: Training
+
+- `src/pathnet/training.py`, `scripts/train.py --run NAME`
+  - Mixed precision; the batch is cut into smaller pieces if it does not fit in GPU memory.
+  - Stop it at any time and run the same command again. It continues after the last finished epoch and ends with exactly the same model as an uninterrupted run (tested on CPU).
+  - An **"epoch" here is 40,000 random examples**, not the whole training set, because neighbouring frames are nearly identical. No example repeats until all have been used.
+  - Each epoch logs how often each of the five paths wins and is chosen. One path near 1.0 means the others have collapsed.
+- Options to test one at a time: `--use-speed` (also give the model the measured speed; the fair match for the known-speed baselines), `--flip` (mirrored examples), `--anneal-from 5` (a softer start for winner-takes-all).
+
+**Lesson learned:** on Windows with WSL2, filling the GPU's memory does not raise an error. The driver moves the overflow into system RAM and training slows to a crawl. Never run two jobs on the card at once. The log prints `SLOW` when the speed halves.
+
+**Done when:** `runs/NAME/log.jsonl` has all epochs and `best.pt` exists.
+
+---
+
+## Step 7: Evaluation
+
+- `src/pathnet/metrics.py`, `src/pathnet/evaluation.py`, `scripts/evaluate.py --run NAME`
+  - Average error over the path, and at 1, 2 and 3 s.
+  - The same error split into **along the road** (speed was wrong) and **sideways** (steering was wrong).
+  - Broken down by speed, curve, drive, and whether training used that road.
+- Three ways to turn five paths into a score:
+  - *most confident*: the path with the highest score.
+  - *safest*: the path with the lowest expected error, given all the scores. When the scores cannot decide, this is a middle path instead of an extreme one.
+  - *best of K*: the closest path, chosen by looking at the answer. It shows whether a good option was on the list. **Never compare it with a baseline.**
+- The rule (most confident or safest) is chosen on validation.
+- **The test drives are scored once**, with `--final-test`, after every choice is made. The report goes to `results/` and is committed. While that file exists, the script refuses to score that test set again.
+
+### For context: OP-Deepdive
+
+[OP-Deepdive](https://arxiv.org/abs/2206.08176) trained a similar camera-only model on comma2k19. For points 10-20 m and 30-50 m ahead it reports 1.161 m and 2.335 m of error (0.180 m and 0.367 m in its second axis, which appears to be sideways). `evaluate.py` prints errors for the same distances. This is context, not a ranking: they predict 10 s instead of 3 s, use a different split (80/20), and trained for about 120 hours on 8 V100 GPUs.
+
+**Done when:** `runs/NAME/eval_val_*.md` exists and the README quotes it.
+
+---
+
+## Step 8: Failure mining
+
+- `src/pathnet/mining.py`, `scripts/mine_failures.py --run NAME`
+  - 20 different moments: at most one per 15 s of a drive, so one bad corner does not fill the list.
+  - 10 with the worst overall error (mostly speed) and 10 with the worst sideways error (steering).
+  - For each: a video clip, what went wrong in words, speed, curve and light.
+- Validation drives only. Studying test failures would leak them into the next model.
+
+**Done when:** `runs/NAME/failures/` has 20 clips, `summary.md` and `overview.jpg`.
+
+---
+
+## Step 9: Export and timing
+
+- `src/pathnet/live.py`: runs one frame at a time. Each frame is encoded once and remembered for 0.8 s, so a new frame costs one pass through the backbone, not five.
+- `scripts/export.py --run NAME` (after `uv sync --group deploy`)
+  - Writes ONNX files in fp32 and fp16. TensorRT 11 takes its precision from the file, so an fp16 engine needs an fp16 file.
+  - Times PyTorch, ONNX Runtime and TensorRT the same way on the same video: decode, crop, encode, decide, draw.
+  - Checks how far each engine's paths are from plain PyTorch, in metres.
+
+The goal is under 50 ms per frame. If plain PyTorch already manages that, TensorRT was not needed, and the report says so.
+
+**Done when:** `runs/NAME/timing.md` lists every engine, measured on the GPU.
+
+---
+
+## Step 10: Demo video
+
+- `src/pathnet/draw.py`, `src/pathnet/video.py`, `scripts/make_demo.py --run NAME`
+  - One stretch per validation drive, chosen by how much the road bends, not by how well the model does.
+  - Ends with the worst moment found in Step 8.
+  - The FPS counter covers decoding, crop, model and drawing, measured while the video is made.
+
+**Done when:** `runs/NAME/demo.mp4` plays.
+
+---
+
+## Step 11: Everything, unattended
+
+`scripts/run_all.py --run NAME` does Steps 3A to 10 (it uses the committed split), skips what is finished, waits if another job is using the GPU, and writes one log per stage. It never touches the test drives.
+
+```bash
+tmux new -d -s pathnet "uv run --group deploy python scripts/run_all.py --run v1"
+tail -f runs/v1/logs/train.log
+```
+
+**Done when:** it ends with `finished` and no `FAILED`.
