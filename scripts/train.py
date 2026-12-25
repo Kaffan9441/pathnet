@@ -45,6 +45,7 @@ def main() -> None:
                         help="keep a running average of the weights, e.g. 0.999 (0 = off)")
     parser.add_argument("--dropout", type=float, default=d.model.dropout)
     parser.add_argument("--weight-decay", type=float, default=d.weight_decay)
+    parser.add_argument("--seed", type=int, default=d.seed, help="change it to see how much results vary by luck")
     parser.add_argument("--anneal-from", type=float, default=d.anneal_from,
                         help="start the annealed winner-takes-all loss at this many metres (0 = plain)")
     args = parser.parse_args()
@@ -56,7 +57,7 @@ def main() -> None:
     config = TrainConfig(
         model=ModelConfig(args.backbone, args.paths, use_speed=args.use_speed, pair_gap=args.pair_gap,
                           speed_head=args.speed_head, dropout=args.dropout),
-        augment=args.augment, average=args.average, weight_decay=args.weight_decay, change_speed=args.change_speed, epochs=args.epochs,
+        seed=args.seed, augment=args.augment, average=args.average, weight_decay=args.weight_decay, change_speed=args.change_speed, epochs=args.epochs,
         samples_per_epoch=args.samples_per_epoch, batch_size=args.batch_size, lr=args.lr, workers=args.workers,
         anneal_from=args.anneal_from, flip=args.flip)
     (out / "config.json").write_text(json.dumps(asdict(config), indent=2) + "\n")

@@ -1,0 +1,49 @@
+# Experiments after v1
+
+Written on 25 December 2026, before any model had been trained on the geographic split. What was already known: v1's scores on the original validation drives, including a small slice (913 frames) of road that training had not seen.
+
+## The problem
+
+v1 steers well on road it trained on and badly on road it didn't. It also gets speed wrong everywhere. All 63 drives in chunks 1-3 follow one corridor about 20 km long, so a network can do well by recognising the place.
+
+## How runs are judged
+
+**Primary metric: new-road score = √(error along the road × error sideways)**
+
+- measured on the validation side of `splits/geographic.json`: whole drives, on a 2 km stretch that no training drive comes within 300 m of
+- both errors are averages over the 3 s path, in metres, on moving frames, for the path the model is most confident in
+- lower is better, and the best epoch is chosen by it
+
+Why not plain average error: speed mistakes are about 20 times bigger than steering mistakes here, so steering would hardly count. In this score, halving either error helps equally. Both parts are always reported next to it.
+
+**A run wins** if its score is more than 5% lower than the run it is compared with. Anything closer counts as a tie, and the simpler setup is kept. This stretch gives about 12 minutes from 6 drives, so small differences can be luck. The winner is repeated with another `--seed` to see how big luck is.
+
+**Also reported, never used to choose:** sideways error on sharp curves of the new road, average error, and the same scores on the original validation drives.
+
+**The test side is not looked at** until one final model is chosen. Then it is scored once.
+
+## Why frame pairs
+
+`scripts/probe_motion.py` trains two small networks to read speed from video. They differ only in what the image part sees. The same clip is played at 0.5, 1 and 1.5 times the speed. One training clip as an example:
+
+| True speed (m/s) | Each frame alone (v1's design) | Frame pairs |
+| --- | --- | --- |
+| 14.4 | 30.0 | 14.9 |
+| 29.1 | 29.9 | 28.6 |
+| 43.5 | 30.0 | 44.2 |
+
+The first network had learned what the place looks like, not how fast the car was going. Both failed on two unseen drives (mean errors 11.0 and 11.2 m/s), but they had only five minutes of video to learn from. So this shows that pairs make motion usable. It does not show that they work on new roads.
+
+## Runs
+
+| # | Run | Changes | Question |
+| --- | --- | --- | --- |
+| 1 | `v2-newroads` | v1's settings, geographic split | How bad is v1's design on new road? The control. |
+| 2 | `m1-motion-geo` | frame pairs, speed estimate, playback speed | Does seeing motion fix speed on new road? |
+| 3 | `r1-robust-geo` | run 2 + strong augmentation, flips, averaged weights, dropout | Does spoiling the "I know this place" clues fix steering on new road? |
+| 4 | `r1-robust-all` | run 3 on all 10 chunks | Do more days on the same road help on a new one? |
+| 5 | winner, `--seed 1` | nothing else | How much of the difference was luck? |
+| 6 | winner, `--backbone regnet_y_400mf` | another pretrained network | Is the backbone the limit? |
+| 7 | winner, 40 epochs | longer training | Is it still learning at 20? Only if run 3 or 4 was still improving at the end. |
+
+Results are added here as they land, including the ones that don't help.
