@@ -203,7 +203,7 @@ def load_model(path: Path, device="cpu") -> PathNet:
     state = torch.load(path, map_location="cpu", weights_only=True)
     model = PathNet(ModelConfig(**state["model_config"]), pretrained=False)
     model.load_state_dict(state["model"])
-    return model.to(device).eval()
+    return model.to(device, memory_format=torch.channels_last).eval()
 
 
 def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> Path:
@@ -297,7 +297,7 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
                "examples_per_s": round(len(loader) * config.batch_size / (time.time() - start), 1),
                "waiting_for_data": round(waited / (time.time() - start), 3)}
         wins = sums.pop("wins")
-        row["train_win_share"] = (wins / wins.sum()).cpu().numpy().round(3).tolist()
+        row["train_win_share"] = (wins / wins.sum()).double().cpu().numpy().round(3).tolist()
         row |= {k: round(float(v) / len(loader), 4) for k, v in sums.items()}
         row |= validate(model, val_set, val_loader, device)
         if device.type == "cuda":
