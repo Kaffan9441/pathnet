@@ -32,6 +32,8 @@ Written down on 25 December 2026 at about 4 AM. The only new result known by the
 - **All weights are kept**, one file per epoch, so that the choice of epoch can be checked later.
 - **When more chunks are added,** the held-out stretches and every held-out drive stay where they are. New held-out drives come only from the new chunks.
 
+- **Run 4 was planned with run 3's settings.** Run 3 lost to run 2, so run 4 uses run 2's settings. This was decided after seeing runs 1 to 3 and before starting run 4.
+
 ## Why frame pairs
 
 `scripts/probe_motion.py` trains two small networks to read speed from video. They differ only in what the image part sees. The same clip is played at 0.5, 1 and 1.5 times the speed. One training clip as an example:
@@ -51,9 +53,23 @@ The first network had learned what the place looks like, not how fast the car wa
 | 1 | `v2-newroads` | v1's settings, geographic split | How bad is v1's design on new road? The control. |
 | 2 | `m1b-motion-geo` | frame pairs, speed estimate, playback speed | Does seeing motion fix speed on new road? |
 | 3 | `r1-robust-geo` | run 2 + strong augmentation, flips, averaged weights, dropout | Does spoiling the "I know this place" clues fix steering on new road? |
-| 4 | `r1-robust-all` | run 3 on all cached chunks, scored on the same `splits/geographic.json` validation side | Do more days on the same road help on a new one? |
+| 4 | `m1b-motion-all` | run 2 on all ten chunks, scored on the same `splits/geographic.json` validation side | Do more days on the same road help on a new one? |
 | 5 | winner, `--seed 1` | nothing else | How much of the difference was luck? |
 | 6 | winner, `--backbone regnet_y_400mf` | another pretrained network | Is the backbone the limit? |
 | 7 | winner, 40 epochs | longer training | Is it still learning at 20? Only if run 3 or 4 was still improving at the end. |
 
-Results are added here as they land, including the ones that don't help.
+## Results on the validation stretch
+
+Road that no training drive comes within 300 m of: 6 drives, 3,099 moving examples, most confident path, metres. Lower is better.
+
+| Run | New-road score | Average error | Along the road | Sideways |
+| --- | ---: | ---: | ---: | ---: |
+| 1. `v2-newroads` (control) | 1.41 | 4.56 | 4.43 | 0.45 |
+| 2. `m1b-motion-geo` | **0.91** | **2.19** | **2.06** | **0.40** |
+| 3. `r1-robust-geo` | 1.07 | 2.75 | 2.60 | 0.44 |
+| *Camera-free network, told the car's speed* | 0.37 | 0.61 | 0.38 | 0.36 |
+| *Keep turning, told the car's speed* | 0.49 | 0.84 | 0.64 | 0.38 |
+
+- **Run 2 wins.** Its score is 35% lower than the control's, and nearly all of that is speed: the error along the road fell from 4.43 to 2.06 m. Steering improved only a little.
+- **Run 3 did not help.** Strong augmentation, flips, averaged weights and dropout together made the score 18% worse than run 2. They were added in one step, so this doesn't say which of them hurt.
+- **The baselines that are told the car's speed are still clearly better.** The video models have to work speed out from pixels.
