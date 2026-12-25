@@ -1,6 +1,8 @@
 """Model, loss, dataset and training loop, on made-up data."""
 
+import importlib.util
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,7 +10,7 @@ import torch
 
 import pathnet.training as training
 from pathnet.dataset import EpochSampler, PathDataset
-from pathnet.evaluation import evaluate, markdown
+from pathnet.evaluation import evaluate, file_hash, markdown
 from pathnet.loss import path_loss
 from pathnet.model import BACKBONES, ModelConfig, PathNet
 from pathnet.preprocess import CACHE_NAME, OUT_H, OUT_W
@@ -247,6 +249,44 @@ def test_evaluation_scores_model_and_baselines_on_the_same_examples(tiny):
     assert report["share_on_road_not_in_training"] == 0.0  # both fake drives use the same road
     assert len(raw["run"]["paths"]) == report["examples"]
     assert "0% of the moving examples" in markdown(report)
+    row = report["errors_m"]["run: most confident"]["all moving"]
+    assert row["score"] == pytest.approx((row["along"] * row["sideways"]) ** 0.5, abs=0.002)
+
+
+def test_the_test_side_uses_the_rule_validation_chose(tiny, tmp_path, monkeypatch):
+    best = tiny("run", epochs=1)
+    split = {"drives": {"train": ["car|a"], "val": [], "test": ["car|b"]}, "typical_speed_mps": 10.0,
+             "cars": {"car": {"travel_yaw_deg": 0.0, "travel_pitch_deg": 0.0}}}
+    options = {"every": 4, "workers": 0, "ego_steps": 20}
+    with pytest.raises(ValueError, match="validation chose"):
+        evaluate(split, "test", tiny.root, {"run": best}, **options)
+    for rule in ("most_confident", "safest"):
+        report, _ = evaluate(split, "test", tiny.root, {"run": best}, path_choice={"run": rule}, **options)
+        assert report["path_choice_from_validation"] == {"run": rule} and "better_choice_rule_here" not in report
+
+    script = _script("evaluate")
+    monkeypatch.setattr(script, "REPO", tmp_path)
+    folder = tmp_path / "runs/run"
+    folder.mkdir(parents=True)
+    with pytest.raises(SystemExit, match="validation drives first"):
+        script.rule_from_validation("run", Path("splits/x.json"), best)
+    saved = {"checkpoints": {"run": "other weights"}, "better_choice_rule_here": {"run": "safest"}}
+    (folder / "eval_val_x.json").write_text(json.dumps(saved))
+    with pytest.raises(SystemExit, match="other weights"):
+        script.rule_from_validation("run", Path("splits/x.json"), best)
+    saved["checkpoints"]["run"] = file_hash(best)
+    (folder / "eval_val_x.json").write_text(json.dumps(saved))
+    assert script.rule_from_validation("run", Path("splits/x.json"), best) == "safest"
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--run", "run", "--also", "v1", "--final-test"])
+    with pytest.raises(SystemExit, match="one model"):
+        script.main()
+
+
+def _script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / f"scripts/{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _tiny_backbone(weights=None):

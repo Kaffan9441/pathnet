@@ -10,7 +10,7 @@ from pathnet.baseline import baselines
 from pathnet.dataset import PathDataset
 from pathnet.ego_mlp import fit_and_predict
 from pathnet.live import pair_gap_of
-from pathnet.metrics import MOVING, by_distance, path_errors, pick, slices, summarize, table
+from pathnet.metrics import MOVING, by_distance, new_road_score, path_errors, pick, slices, summarize, table
 from pathnet.splits import car_of, road_overlap
 from pathnet.training import load_model, make_loader, predict
 
@@ -38,13 +38,20 @@ def check_test_unused(record: Path) -> None:
 
 def evaluate(split: dict, side: str, data_root: Path, checkpoints: dict[str, Path], every: int = 4,
              batch_size: int = 64, workers: int = 4, need_frames: bool = True,
-             trained_on: dict[str, dict] | None = None, ego_steps: int = 3000) -> tuple[dict, dict[str, dict]]:
+             trained_on: dict[str, dict] | None = None, ego_steps: int = 3000,
+             path_choice: dict[str, str] | None = None) -> tuple[dict, dict[str, dict]]:
     """Score models (by run name) and baselines on the same examples.
 
     Returns (report, {run: arrays for failure mining}). need_frames=False is only for scoring
     the baselines on a machine that has the recorded poses but no video. trained_on gives the
     split each run was trained with, if it is not this one.
+
+    path_choice says, per run, which rule picks one path out of K. On validation it is left out
+    and the better rule is found. On the test side it must be given: finding it there would be
+    choosing with the test drives.
     """
+    if side == "test" and set(path_choice or {}) != set(checkpoints):
+        raise ValueError("the test side needs the path-picking rule that validation chose")
     trained_on = {run: split for run in checkpoints} | (trained_on or {})
     for run, its_split in trained_on.items():
         if leaked := set(its_split["drives"]["train"]) & set(split["drives"][side]):
@@ -65,8 +72,12 @@ def evaluate(split: dict, side: str, data_root: Path, checkpoints: dict[str, Pat
         picked = pick(paths, scores, truth)
         methods |= {f"{run}: most confident": picked["most_confident"], f"{run}: safest": picked["safest"],
                     f"{run}: best of K (needs the answer)": picked["best_of_k"]}
-        ade = {name: float(path_errors(picked[name], truth)["ade"][moving].mean()) for name in CHOICES}
-        choice[run] = min(ade, key=ade.get)
+        if path_choice:
+            choice[run] = path_choice[run]
+        else:
+            errors = {name: path_errors(picked[name], truth) for name in CHOICES}
+            score = {name: new_road_score(e["along"][moving].mean(), e["sideways"][moving].mean()) for name, e in errors.items()}
+            choice[run] = min(score, key=score.get)
         raw[run] = {"paths": paths, "scores": scores, "frame": c["frame"], "segment": c["segment"], "truth": truth,
                     "speed": c["speed"], "pitch": pitch, "segments": np.array([str(s) for s in data.segments])}
     methods |= baselines(c["speed"], c["yaw_rate"], yaw, pitch, split["typical_speed_mps"])
@@ -89,7 +100,7 @@ def evaluate(split: dict, side: str, data_root: Path, checkpoints: dict[str, Pat
         "share_on_road_new_to_each_run": new_road,
         "training_segments": len(known.segments),
         "checkpoints": {run: file_hash(path) for run, path in checkpoints.items()},
-        "better_choice_rule_here": choice,
+        "path_choice_from_validation" if path_choice else "better_choice_rule_here": choice,
         "errors_m": summarize(methods, truth, slices(truth, c["speed"], data.drive_of(), seen)),
         "by_distance_ahead": {name: by_distance(p[moving], truth[moving]) for name, p in methods.items()},
     }
@@ -102,10 +113,13 @@ def markdown(report: dict) -> str:
     new = report["share_on_road_not_in_training"]
     per_run = "".join(f" For {run} it is {share:.0%}." for run, share in
                       report["share_on_road_new_to_each_run"].items() if share != new)
+    rules = report.get("path_choice_from_validation") or report["better_choice_rule_here"]
+    headline = "".join(f" {run}: {rule.replace('_', ' ')}." for run, rule in rules.items())
     parts = [f"{report['side']}: {report['drives']} drives, {report['examples']} examples "
              f"({report['moving_examples']} moving). Average error in metres; lower is better.\n\n"
              f"**{new:.0%} of the moving examples are on road outside this split's training set.**{per_run} Baselines with "
-             "\"known_speed\" and ego_motion_mlp are given the measured speed; the video model is not."]
+             "\"known_speed\" and ego_motion_mlp are given the measured speed; the video model is not."
+             + (f" Path to quote, chosen on validation:{headline}" if headline else "")]
     parts += [table(errors, name).replace(f"| {name} |", f"| {name} (n={first[name]['n']}) |", 1)
               for name in first if not name.startswith("drive")]
     lines = ["| points ahead | method | total | forward | sideways |", "|---|---|---|---|---|"]
