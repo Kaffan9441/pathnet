@@ -308,11 +308,19 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
         if average:
             average.model.load_state_dict(resume["average"])
             average.steps = resume["average_steps"]
-        first_epoch, best_score = resume["epoch"] + 1, resume.get("best_score", math.inf)
-        log.info("resuming at epoch %d (best score so far %.3f)", first_epoch, best_score)
+        first_epoch, best_score = resume["epoch"] + 1, resume.get("best_score")
 
     if first_epoch >= config.epochs:
         return best
+    if resume is not None:
+        if best_score is None:
+            raise ValueError(f"{last} was choosing its best epoch by another rule, so continuing would mix the two. "
+                             "Start again under a new --run name")
+        log.info("resuming at epoch %d (best score so far %.3f)", first_epoch, best_score)
+        # A crash after logging an epoch but before saving it leaves a row that is about to be repeated.
+        rows = (out_dir / "log.jsonl").read_text().splitlines()
+        (out_dir / "log.jsonl").write_text("".join(r + "\n" for r in rows if json.loads(r)["epoch"] < first_epoch))
+    (out_dir / "epochs").mkdir(exist_ok=True)
     log_file = (out_dir / "log.jsonl").open("a")
     micro_batch, watch = None, SpeedWatch()
     for epoch in range(first_epoch, config.epochs):
@@ -370,6 +378,8 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
         score = row["most_confident/score"]
         is_best, best_score = score < best_score, min(score, best_score)
         about = {"model_config": asdict(config.model), "epoch": epoch, "val": row}
+        # Every epoch is kept (weights only, about 20 MB), so another way of choosing can be tried later.
+        save_checkpoint(out_dir / "epochs" / f"epoch-{epoch:02d}.pt", model=judged.state_dict(), **about)
         if is_best:
             save_checkpoint(best, model=judged.state_dict(), **about)
         extra = {"average": average.model.state_dict(), "average_steps": average.steps} if average else {}

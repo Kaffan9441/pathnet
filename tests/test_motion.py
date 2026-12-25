@@ -178,3 +178,49 @@ def test_memory_trial_uses_the_settings_of_the_run(monkeypatch):
     size = training.fit_micro_batch(model, None, {"path": torch.zeros(8, 30, 2)}, torch.device("cpu"),
                                     **training.step_options(config))
     assert size == 8 and seen == [(8, {"flip": True, "speed_weight": 0.7, "strong_augment": True})]
+
+
+def small_run(tmp_path, monkeypatch, epochs):
+    for drive in ("car|a", "car|b"):
+        if not (tmp_path / "Chunk_9" / drive).exists():
+            make_segment(tmp_path, drive)
+    monkeypatch.setitem(BACKBONES, "efficientnet_b0", (_tiny_backbone, None, 1280))
+    config = TrainConfig(epochs=epochs, samples_per_epoch=8, batch_size=4, workers=0)
+    return config, tmp_path, {"drives": {"train": ["car|a"], "val": ["car|b"]}}, tmp_path / "run"
+
+
+def test_every_epoch_is_kept_and_best_is_the_one_with_the_lowest_score(tmp_path, monkeypatch):
+    run = small_run(tmp_path, monkeypatch, 4)
+    scores, real = iter([3.0, 1.0, 2.0, 1.5]), training.validate
+    monkeypatch.setattr(training, "validate", lambda *a: real(*a) | {"most_confident/score": next(scores)})
+    best = torch.load(training.train(*run), weights_only=True)
+    kept = [torch.load(p, weights_only=True) for p in sorted((tmp_path / "run/epochs").glob("*.pt"))]
+    assert [k["epoch"] for k in kept] == [0, 1, 2, 3] and best["epoch"] == 1
+    for k, v in best["model"].items():
+        torch.testing.assert_close(v, kept[1]["model"][k], atol=0, rtol=0)
+    assert "optimizer" not in kept[0]
+
+
+def test_a_run_that_chose_by_another_rule_is_not_continued(tmp_path, monkeypatch):
+    run = small_run(tmp_path, monkeypatch, 2)
+    real = training.validate
+    calls = []
+
+    def stop(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(*args)
+
+    monkeypatch.setattr(training, "validate", stop)
+    with pytest.raises(KeyboardInterrupt):
+        training.train(*run)
+    last = tmp_path / "run/last.pt"
+    state = torch.load(last, weights_only=True)
+    torch.save({k: v for k, v in state.items() if k != "best_score"} | {"best_ade": 1.0}, last)
+    with pytest.raises(ValueError, match="another rule"):
+        training.train(*run)
+    torch.save(state, last)
+    training.train(*run)
+    epochs = [json.loads(r)["epoch"] for r in (tmp_path / "run/log.jsonl").read_text().splitlines()]
+    assert epochs == [0, 1]

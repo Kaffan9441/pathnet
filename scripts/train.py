@@ -4,7 +4,8 @@ Usage:
     uv run python scripts/train.py --run v1 [--data ~/data/comma2k19]
 
 Stop it any time and run the same command again: it continues after the last finished
-epoch. Everything goes to runs/<run>/ (last.pt, best.pt, log.jsonl, train.log).
+epoch. Everything goes to runs/<run>/: best.pt, last.pt (to continue from), epochs/ (the weights
+after every epoch), log.jsonl and train.log.
 """
 
 import argparse
