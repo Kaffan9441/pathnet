@@ -94,3 +94,20 @@ The rule at the top gives a tie between runs 2 and 4. They have the same setting
 - **The final model is run 4, `m1b-motion-all`.** Its score is 24% lower than run 2's, and nearly all of that is steering.
 - **This comparison leans a little towards run 4,** because its best epoch was chosen on these same drives. Its last six epochs score between 0.58 and 0.64 in the training log, so the choice of epoch can't explain a gap this big.
 - **The test side is still untouched,** so its score is fair however the choice was made here. It is scored once, on `splits/geographic-all.json` (21 drives, 37 minutes), with the most confident path, as validation chose.
+
+## Final test, scored once
+
+`m1b-motion-all`, most confident path, on road and drives that no training or choice ever used: 10,998 moving examples from 18 drives (3 of the 21 have nothing to score there). The full report is in [results/](../results/test_geographic-all.md).
+
+| | New-road score | Average error | Along the road | Sideways |
+| --- | ---: | ---: | ---: | ---: |
+| **pathnet** (video only) | **0.50** | **1.11** | **1.02** | **0.24** |
+| Camera-free network, told the car's speed | 0.32 | 0.62 | 0.19 | 0.54 |
+| Keep turning, told the car's speed | 0.53 | 1.02 | 0.34 | 0.83 |
+| Straight, told the car's speed | 0.64 | 1.31 | 0.35 | 1.14 |
+| Straight, at the average speed | 3.23 | 15.60 | 15.55 | 0.67 |
+
+- **Steering is where the camera wins:** less than half the camera-free network's sideways error.
+- **Speed is where it loses:** 1.02 m along the road against 0.19 m for the network that is told the speed.
+- **Sharp curves are its weak spot** (under 500 m radius, 452 examples): 1.02 m sideways against 0.63 m.
+- **The test score is better than the validation score (0.50 against 0.58).** 79% of the test examples are above 90 km/h, which is what the model does best.
