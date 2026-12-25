@@ -8,6 +8,8 @@ from pathnet.labels import FPS, HORIZON_S, quat_to_rotation, segment_labels
 
 HISTORY = (16, 12, 8, 4, 0)  # frames before "now" that the model sees, oldest first (0.2 s apart)
 FUTURE = int(HORIZON_S * FPS)
+MAX_PAIR_GAP = 2  # frames; the most a model may look back from each of the five to compare close frames
+PAST = max(HISTORY) + MAX_PAIR_GAP  # every model needs this much past, so all are scored on the same examples
 MOTION_WINDOW = 4  # frames; speed and turn rate come from the last 0.2 s, never from the future
 MAX_SPEED = 60.0  # m/s; a path or history faster than this is a broken recording, not driving
 MAX_TIME_ERROR = 0.03  # s; a window whose clock is off by more has dropped frames
@@ -20,16 +22,15 @@ def find_segments(root: Path) -> list[Path]:
     return sorted(found, key=lambda p: (p.parent.name, int(p.name)))
 
 
-def usable_frames(times: np.ndarray) -> np.ndarray:
-    """Frames with a complete, gap-free 0.8 s of past and 3 s of future.
+def usable_frames(times: np.ndarray, past: int = PAST) -> np.ndarray:
+    """Frames with a complete, gap-free 0.9 s of past and 3 s of future.
 
     Some segments have dropped frames. There, "60 frames later" is more than 3 s later and
     the label is wrong, so every window that contains a gap is left out.
     """
     times = np.asarray(times)
-    before = max(HISTORY)
-    now = np.arange(before, len(times) - FUTURE)
-    past_ok = np.abs(times[now] - times[now - before] - before / FPS) < MAX_TIME_ERROR
+    now = np.arange(past, len(times) - FUTURE)
+    past_ok = np.abs(times[now] - times[now - past] - past / FPS) < MAX_TIME_ERROR
     future_ok = np.abs(times[now + FUTURE] - times[now] - FUTURE / FPS) < MAX_TIME_ERROR
     return now[past_ok & future_ok]
 
@@ -52,7 +53,7 @@ def is_plausible(paths: np.ndarray, history: np.ndarray) -> np.ndarray:
             fastest <= MAX_SPEED) & (history[..., 0].max(axis=1) <= MAX_SPEED)
 
 
-def segment_samples(segment_dir: Path) -> dict[str, np.ndarray]:
+def segment_samples(segment_dir: Path, past: int = PAST) -> dict[str, np.ndarray]:
     """Frame numbers, true paths (forward, right), speed, turn rate and position of usable frames."""
     segment_dir = Path(segment_dir)
     pose = segment_dir / "global_pose"
@@ -64,7 +65,7 @@ def segment_samples(segment_dir: Path) -> dict[str, np.ndarray]:
             frames, paths = f["frames"], f["paths"]
     else:
         frames, paths = segment_labels(segment_dir)
-    now = usable_frames(times)
+    now = usable_frames(times, past)
     if len(now) and not np.array_equal(frames[now], now):
         raise ValueError(f"{saved} does not match the poses; delete it and rerun")
     path = paths[now, :, :2]

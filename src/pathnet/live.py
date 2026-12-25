@@ -188,7 +188,7 @@ def make_engine(kind: str, model: PathNet, folder: Path, precision: str = "fp16"
 
 
 class LivePredictor:
-    """Feed frames in order; returns (paths K x 30 x 2, scores K) once 0.8 s have been seen.
+    """Feed frames in order; returns (paths K x 30 x 2, scores K) once 0.8 s (0.9 s with pairs) have been seen.
 
     pair_gap: for models that see each frame together with the one pair_gap frames earlier.
     Earlier frames are remembered here, so each pair still goes through the encoder only once.
@@ -205,7 +205,8 @@ class LivePredictor:
 
     def push(self, crop: np.ndarray) -> None:
         self.crops.append(crop)
-        # Until pair_gap frames have passed, crops[0] is the first frame, as in training.
+        if len(self.crops) <= self.pair_gap:
+            return  # nothing to pair it with yet
         image = np.concatenate([crop, self.crops[0]], axis=-1) if self.pair_gap else crop
         self.features.append(self.engine.encode(image))
 

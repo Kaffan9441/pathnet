@@ -37,7 +37,7 @@ def make_segment(root, drive, name="0", n=120, speed=10.0):
 def test_example_has_the_right_frames_in_the_right_order(tmp_path):
     make_segment(tmp_path, "car|a")
     data = PathDataset(tmp_path, ["car|a"])
-    assert len(data) == 120 - 76
+    assert len(data) == 120 - 78
     item = data[10]
     now = int(data.columns["frame"][10])
     assert item["frames"][:, 0, 0, 0].tolist() == [now - h for h in HISTORY]

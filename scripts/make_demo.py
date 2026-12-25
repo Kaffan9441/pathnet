@@ -77,7 +77,7 @@ def main() -> None:
         for f in [rows[0]] + [r for r in rows[1:] if r["group"] == "new-road"][:1]:
             where = next(i for i, s in enumerate(data.segments) if str(s) == f["segment"])
             label = "WORST ON NEW ROAD" if f["group"] == "new-road" else "WORST MOMENT IN VALIDATION"
-            scenes.append((where, max(int(f["frame"]) - 80, 16), f"{label}: {f['what_went_wrong']} at 3 s"))
+            scenes.append((where, max(int(f["frame"]) - 80, 18), f"{label}: {f['what_went_wrong']} at 3 s"))
     else:
         print("no failures.csv: run scripts/mine_failures.py first to include the worst moment")
 

@@ -58,7 +58,7 @@ def main() -> None:
 
     parts: dict[str, list[dict]] = {}
     for seg in segments:
-        parts.setdefault(seg.parent.name, []).append(segment_samples(seg))
+        parts.setdefault(seg.parent.name, []).append(segment_samples(seg, past=16))  # as when the first files were made
     drives = {d: {k: np.concatenate([p[k] for p in ps]) for k in ps[0]} for d, ps in parts.items()}
     info = {d: (float(np.median(v["speed"])) if len(v["speed"]) else 0.0, len(parts[d])) for d, v in drives.items()}
     split = split_drives(info, args.seed, args.held_out, load_manifest(args.keep)["drives"] if args.keep else None)

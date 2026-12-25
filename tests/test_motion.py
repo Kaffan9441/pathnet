@@ -34,7 +34,19 @@ def test_pairs_do_not_change_which_examples_exist(tmp_path):
     make_segment(tmp_path, "car|a")
     single, pairs = PathDataset(tmp_path, ["car|a"]), PathDataset(tmp_path, ["car|a"], pair_gap=2)
     np.testing.assert_array_equal(single.columns["frame"], pairs.columns["frame"])
-    assert pairs[0]["frames"][0, 0, 0].tolist() == [0, 0, 0, 0, 0, 0]  # nothing before frame 0
+    assert pairs[0]["frames"][0, 0, 0].tolist() == [2, 2, 2, 0, 0, 0]  # the first example's oldest pair
+
+
+def test_no_pair_reaches_across_dropped_frames(tmp_path):
+    seg = make_segment(tmp_path, "car|a", n=300)
+    times = np.load(seg / "global_pose/frame_times")
+    times[100:] += 0.5
+    with open(seg / "global_pose/frame_times", "wb") as f:
+        np.save(f, times)
+    frames = PathDataset(tmp_path, ["car|a"]).columns["frame"]  # also without pairs: same examples for all
+    assert frames[frames >= 100].min() == 100 + 18
+    with pytest.raises(ValueError, match="pair_gap"):
+        PathDataset(tmp_path, ["car|a"], pair_gap=4)
 
 
 # --- playback speed --------------------------------------------------------------
@@ -77,7 +89,7 @@ def test_playback_refuses_what_the_clip_cannot_show(tmp_path):
     with open(seg / "global_pose/frame_times", "wb") as f:
         np.save(f, times)
     data = PathDataset(tmp_path, ["car|a"], pair_gap=2, change_speed=1.0)
-    first_after_gap = int(np.flatnonzero(data.columns["frame"] == 86)[0])
+    first_after_gap = int(np.flatnonzero(data.columns["frame"] == 88)[0])
     assert data.path_at_rate(first_after_gap, 1.5) is None  # its longer past would cross the gap
     with pytest.raises(ValueError, match="even"):
         PathDataset(tmp_path, ["car|a"], pair_gap=1, change_speed=0.5)

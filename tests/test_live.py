@@ -40,14 +40,14 @@ def test_live_answer_equals_the_training_time_model(video, options):
     for n, frame in enumerate(video[:19]):
         live.push(frame)
         out = live.predict()
-        assert (out is None) == (n < 16)  # needs 0.8 s of video first
+        assert (out is None) == (n < 16 + gap)  # needs 0.8 s of video first, and a partner for the oldest frame
     np.testing.assert_allclose(out[0], paths[0].numpy(), atol=1e-3)
     np.testing.assert_allclose(out[1], scores[0].softmax(-1).numpy(), atol=1e-4)
     live.reset()
     assert live.predict() is None
 
 
-def test_first_frames_are_paired_with_the_first_one():
+def test_a_frame_waits_until_it_has_a_partner():
     seen = []
 
     class Spy:
@@ -57,7 +57,7 @@ def test_first_frames_are_paired_with_the_first_one():
     live = LivePredictor(Spy(), pair_gap=2)
     for n in range(5):
         live.push(np.full((1, 1, 1), n))
-    assert seen == [[0, 0], [1, 0], [2, 0], [3, 1], [4, 2]]
+    assert seen == [[2, 0], [3, 1], [4, 2]]
 
 
 @pytest.mark.parametrize("options", KINDS)
@@ -71,7 +71,7 @@ def test_exported_files_give_the_same_answer(video, tmp_path, options):
 
     def answer(engine):
         live = LivePredictor(engine, options.get("pair_gap", 0))
-        for frame in video[:17]:
+        for frame in video[:19]:
             live.push(frame)
         return live.predict(speed=12.0 if "use_speed" in options else None)
 

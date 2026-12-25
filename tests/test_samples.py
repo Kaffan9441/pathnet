@@ -10,7 +10,7 @@ def yaw_quat(theta):
 
 def test_usable_frames_need_past_and_future():
     now = usable_frames(np.arange(1200) / 20)
-    assert now[0] == 16 and now[-1] == 1139 and len(now) == 1124
+    assert now[0] == 18 and now[-1] == 1139 and len(now) == 1122
 
 
 def test_dropped_frame_removes_every_window_that_contains_it():
@@ -18,7 +18,7 @@ def test_dropped_frame_removes_every_window_that_contains_it():
     times[600:] += 0.05  # one frame missing between 599 and 600
     now = usable_frames(times)
     assert 539 in now and 540 not in now  # 540 + 60 crosses the gap
-    assert 615 not in now and 616 in now  # 616 - 16 = 600 does not
+    assert 617 not in now and 618 in now  # 618 - 18 = 600 does not
 
 
 def test_speed_uses_only_the_past():
@@ -45,7 +45,7 @@ def test_segment_samples_match_the_drive(tmp_path):
         with open(tmp_path / "global_pose" / name, "wb") as f:
             np.save(f, arr)
     s = segment_samples(tmp_path)
-    assert s["frame"][0] == 16 and len(s["frame"]) == n - 76
+    assert s["frame"][0] == 18 and len(s["frame"]) == n - 78
     np.testing.assert_allclose(s["path"][0, :, 0], np.arange(1, 31), atol=1e-5)
     np.testing.assert_allclose(s["speed"], 10.0, atol=1e-5)
 

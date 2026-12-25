@@ -123,7 +123,7 @@ Why: the claim "works on drives it has never seen" is only true if no piece of a
 ### Files
 
 - `src/pathnet/splits.py`: whole drives only. Drives are grouped by car and by speed, and each group gives one drive to validation and one to test, so both sides see slow traffic, fast highway and both cars.
-- `src/pathnet/samples.py`: which frames can be used. A frame needs 16 frames of past and 60 of future with **no dropped frames** in between. Some segments have gaps in their clock; there, "60 frames later" is more than 3 s later and the label would be wrong. Paths that are not finite or imply more than 60 m/s are dropped too.
+- `src/pathnet/samples.py`: which frames can be used. A frame needs 18 frames of past (16, plus 2 so that close frames can be compared) and 60 of future with **no dropped frames** in between. Models that don't compare close frames follow the same rule, so all are scored on the same examples. Some segments have gaps in their clock; there, "60 frames later" is more than 3 s later and the label would be wrong. Paths that are not finite or imply more than 60 m/s are dropped too.
 - `src/pathnet/dataset.py`: reads frames i-16, i-12, i-8, i-4 and i from the memory-mapped cache.
 - `scripts/make_split.py`: writes the committed split files.
 - `scripts/bench_loader.py`: examples per second from disk, without a model.

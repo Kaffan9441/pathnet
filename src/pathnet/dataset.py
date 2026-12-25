@@ -15,7 +15,7 @@ from torch.utils.data import Dataset, Sampler
 
 from pathnet.labels import FPS, HORIZON_S, N_POINTS, future_path
 from pathnet.preprocess import CACHE_NAME, cache_is_valid
-from pathnet.samples import FUTURE, HISTORY, MAX_TIME_ERROR, find_segments, segment_samples
+from pathnet.samples import FUTURE, HISTORY, MAX_PAIR_GAP, MAX_TIME_ERROR, find_segments, segment_samples
 from pathnet.splits import in_area
 
 log = logging.getLogger(__name__)
@@ -38,6 +38,8 @@ class PathDataset(Dataset):
 
     def __init__(self, data_root: Path, drives: list[str], every: int = 1, need_frames: bool = True,
                  areas: dict | None = None, side: str = "train", pair_gap: int = 0, change_speed: float = 0.0):
+        if not 0 <= pair_gap <= MAX_PAIR_GAP:
+            raise ValueError(f"pair_gap can be 0 to {MAX_PAIR_GAP}; examples are not checked for more past than that")
         if change_speed and pair_gap % 2:
             raise ValueError("changing the playback speed needs an even pair_gap, because half speed halves it")
         self.pair_gap, self.change_speed = pair_gap, change_speed
@@ -92,9 +94,8 @@ class PathDataset(Dataset):
         steps = [now - int(back * rate) for back in HISTORY]
         if not self.pair_gap:
             return np.stack([video[t] for t in steps])
-        # The first frames of a clip have nothing before them, so they are paired with frame 0.
         gap = int(self.pair_gap * rate)
-        return np.stack([np.concatenate([video[t], video[max(t - gap, 0)]], axis=-1) for t in steps])
+        return np.stack([np.concatenate([video[t], video[t - gap]], axis=-1) for t in steps])
 
     def path_at_rate(self, i: int, rate: float) -> np.ndarray | None:
         """True path of example i with its clip played at `rate`, or None if this clip can't give one."""
