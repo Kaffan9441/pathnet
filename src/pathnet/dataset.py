@@ -46,6 +46,10 @@ class PathDataset(Dataset):
             self.segments.append(seg)
         if not self.segments:
             raise FileNotFoundError(f"no cached segments for these drives under {data_root}")
+        found = {s.parent.name for s in self.segments}
+        if absent := wanted - found:
+            log.warning("%d of %d drives have nothing to use here (not downloaded, not cached, or outside "
+                        "this side's roads): %s", len(absent), len(wanted), ", ".join(sorted(absent)[:5]))
         if no_cache:
             log.warning("%d segments have no valid cache and are left out", no_cache)
         self.columns = {k: np.concatenate(v) for k, v in columns.items()}

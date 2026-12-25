@@ -76,8 +76,12 @@ def evaluate(split: dict, side: str, data_root: Path, checkpoints: dict[str, Pat
     seen = road_overlap(c["position"], k["position"][::3])
     new_road = {}
     for run, its_split in trained_on.items():
-        used = known if its_split is split else PathDataset.from_split(data_root, its_split, "train", every, need_frames)
-        new_road[run] = round(float((~road_overlap(c["position"][moving], used.columns["position"][::3])).mean()), 3)
+        its_road = seen
+        if its_split is not split:
+            used = PathDataset.from_split(data_root, its_split, "train", every, need_frames)
+            its_road = road_overlap(c["position"], used.columns["position"][::3])
+        raw[run]["on_known_road"] = its_road  # road this run saw in training, whatever split is scored
+        new_road[run] = round(float((~its_road[moving]).mean()), 3)
     report = {
         "side": side, "drives": len(np.unique(data.drive_of())), "segments": len(data.segments),
         "examples": len(data), "moving_examples": int(moving.sum()), "scored_every_n_frames": every,

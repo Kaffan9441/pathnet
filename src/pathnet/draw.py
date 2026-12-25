@@ -9,6 +9,13 @@ BLUE, PALE, GREEN, RED = (40, 120, 255), (150, 190, 255), (60, 220, 90), (255, 7
 HALF_WIDTH = 0.9  # metres; the chosen path is drawn as wide as the car
 
 
+def _dense(xy: np.ndarray) -> np.ndarray:
+    """Start the path at the car and fill in points, so that drawing begins right at the bonnet."""
+    xy = np.concatenate([[[0.0, 0.0]], xy])
+    at = np.linspace(0, len(xy) - 1, 5 * (len(xy) - 1) + 1)
+    return np.column_stack([np.interp(at, np.arange(len(xy)), xy[:, i]) for i in (0, 1)])
+
+
 def _pixels(xy: np.ndarray, pitch_deg: float) -> np.ndarray:
     uv, ok = project(device_to_camera(path_on_road(xy, pitch_deg)))
     ok &= xy[:, 0] > 4.5  # closer road is hidden behind the bonnet
@@ -27,7 +34,7 @@ def draw_paths(image: np.ndarray, paths, scores, chosen: int, truth=None, pitch_
     """Every candidate as a thin line (stronger = more confident), the chosen one as a ribbon."""
     out = image.copy()
     layer = out.copy()
-    ribbon = _ribbon(paths[chosen], pitch_deg)
+    ribbon = _ribbon(_dense(paths[chosen]), pitch_deg)
     if len(ribbon) >= 4:
         cv2.fillPoly(layer, [ribbon], BLUE, cv2.LINE_AA)
         cv2.addWeighted(layer, 0.45, out, 0.55, 0, dst=out)
@@ -35,9 +42,9 @@ def draw_paths(image: np.ndarray, paths, scores, chosen: int, truth=None, pitch_
         if k != chosen:
             strength = 0.25 + 0.75 * float(scores[k])
             colour = tuple(int(c * strength + 60 * (1 - strength)) for c in PALE)
-            cv2.polylines(out, [_pixels(paths[k], pitch_deg)], False, colour, 2, cv2.LINE_AA)
+            cv2.polylines(out, [_pixels(_dense(paths[k]), pitch_deg)], False, colour, 2, cv2.LINE_AA)
     if truth is not None:
-        cv2.polylines(out, [_pixels(truth, pitch_deg)], False, GREEN, 4, cv2.LINE_AA)
+        cv2.polylines(out, [_pixels(_dense(truth), pitch_deg)], False, GREEN, 4, cv2.LINE_AA)
     return out
 
 

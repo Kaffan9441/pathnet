@@ -69,11 +69,15 @@ def main() -> None:
     pitch, c = camera_angles(data, split)[1], data.columns
     row = {(int(s), int(f)): i for i, (s, f) in enumerate(zip(c["segment"], c["frame"]))}
     scenes = [(s, f, "") for s, f in pick_scenes(data, args.seconds)[:args.scenes]]
-    failures = run / "failures/failures.csv"
+    folder = "failures" if args.split.stem == "chunks1-3" else f"failures_{args.split.stem}"
+    failures = run / folder / "failures.csv"
     if failures.exists():
-        worst = next(csv.DictReader(failures.open()))
-        where = next(i for i, s in enumerate(data.segments) if str(s) == worst["segment"])
-        scenes.append((where, max(int(worst["frame"]) - 80, 16), "WORST MOMENT IN VALIDATION: " + worst["what_went_wrong"]))
+        rows = list(csv.DictReader(failures.open()))
+        # The worst moment overall, and the worst on a road the model had never seen.
+        for f in [rows[0]] + [r for r in rows[1:] if r["group"] == "new-road"][:1]:
+            where = next(i for i, s in enumerate(data.segments) if str(s) == f["segment"])
+            label = "WORST ON NEW ROAD" if f["group"] == "new-road" else "WORST MOMENT IN VALIDATION"
+            scenes.append((where, max(int(f["frame"]) - 80, 16), f"{label}: {f['what_went_wrong']} at 3 s"))
     else:
         print("no failures.csv: run scripts/mine_failures.py first to include the worst moment")
 

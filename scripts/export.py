@@ -24,7 +24,7 @@ from pathnet.live import ENGINES, LivePredictor, TorchEngine, build_tensorrt, ex
 from pathnet.metrics import safest_choice
 from pathnet.preprocess import crop_resize, decode_frames
 from pathnet.samples import find_segments
-from pathnet.splits import load_manifest
+from pathnet.splits import car_of, load_manifest
 from pathnet.training import load_model
 
 REPO = Path(__file__).resolve().parents[1]
@@ -33,7 +33,7 @@ WARM_UP = 40  # frames; the first ones include one-time set-up
 STAGES = ("decode", "crop", "encode", "decide", "draw")
 
 
-def run_engine(engine, pair_gap: int, video: Path, n_frames: int) -> tuple[dict[str, list], np.ndarray]:
+def run_engine(engine, pair_gap: int, video: Path, n_frames: int, pitch: float) -> tuple[dict[str, list], np.ndarray]:
     """Process the video frame by frame. Returns (milliseconds per stage, predicted paths)."""
     live, times, answers = LivePredictor(engine, pair_gap), {s: [] for s in STAGES}, []
     source = decode_frames(video)
@@ -52,7 +52,7 @@ def run_engine(engine, pair_gap: int, video: Path, n_frames: int) -> tuple[dict[
         marks.append(time.perf_counter())
         if out is not None:
             chosen = int(safest_choice(out[0][None], out[1][None])[0])
-            draw_map(draw_paths(image, *out, chosen, pitch_deg=2.7), *out, chosen)
+            draw_map(draw_paths(image, *out, chosen, pitch_deg=pitch), *out, chosen)
         marks.append(time.perf_counter())
         if n >= WARM_UP:
             answers.append(out[0])
@@ -85,15 +85,16 @@ def main() -> None:
 
     run, device = REPO / "runs" / args.run, "cuda" if cuda else "cpu"
     folder = run / "export"
-    val = set(load_manifest(args.split)["drives"]["val"])
-    video = next(s for s in find_segments(args.data) if s.parent.name in val) / "video.hevc"
+    split = load_manifest(args.split)
+    segment = next(s for s in find_segments(args.data) if s.parent.name in split["drives"]["val"])
+    video, pitch = segment / "video.hevc", split["cars"][car_of(segment.parent.name)]["travel_pitch_deg"]
     model = load_model(run / "best.pt", device)
     gap = pair_gap_of(model.config)
     if any(e != "pytorch" for e in args.engines):
         for name, path in export_onnx(model, folder).items():
             print(f"exported {name}: {path.stat().st_size / 1e6:.1f} MB", flush=True)
 
-    _, reference = run_engine(TorchEngine(load_model(run / "best.pt", device), half=False), gap, video, args.frames)
+    _, reference = run_engine(TorchEngine(load_model(run / "best.pt", device), half=False), gap, video, args.frames, pitch)
     results, failed = {}, {}
     for kind in args.engines:
         for precision in ("fp32", "fp16"):
@@ -105,7 +106,7 @@ def main() -> None:
                     for part in ("encoder", "head"):
                         build_tensorrt(folder / f"{part}_{precision}.onnx", folder / f"{part}_{precision}.engine")
                 engine = make_engine(kind, load_model(run / "best.pt", device), folder, precision, args.allow_cpu)
-                times, paths = run_engine(engine, gap, video, args.frames)
+                times, paths = run_engine(engine, gap, video, args.frames, pitch)
                 row = summary(times) | {"engine": engine.name}
                 row["furthest_from_pytorch_fp32_m"] = round(float(np.abs(paths - reference).max()), 4)
                 results[label] = row

@@ -19,17 +19,35 @@ def test_neighbouring_frames_count_as_one_failure():
     assert moments(error, drives, seconds, everything, 2, taken=[0]) == [3, 4]
 
 
+def fake_results(offsets, known, minutes=None):
+    """One 20 m/s example per offset (metres to the right), each in its own minute of one drive."""
+    n = len(offsets)
+    truth = np.tile(straight(20.0), (n, 1, 1))
+    paths = truth[:, None] + np.stack([np.zeros(n), offsets], axis=1)[:, None, None]
+    return {"paths": paths, "scores": np.ones((n, 1)), "truth": truth, "speed": np.full(n, 20.0),
+            "segment": np.arange(n), "frame": np.full(n, 100), "on_known_road": np.array(known),
+            "segments": np.array([f"x/d/{m}" for m in (minutes or range(n))])}
+
+
 def test_failures_next_to_a_segment_boundary_are_still_one():
     # Second 59 of minute 3 and second 1 of minute 4 are two seconds apart.
-    truth = np.tile(straight(20.0), (2, 1, 1))
-    raw = {"paths": truth[:, None] + 5.0, "scores": np.ones((2, 1)), "truth": truth, "speed": np.full(2, 20.0),
-           "segment": np.array([0, 1]), "frame": np.array([1130, 20]), "segments": np.array(["x/d/3", "x/d/4"])}
-    assert len(find_failures(raw, "most_confident")) == 1
+    raw = fake_results([5.0, 5.0], [True, True], minutes=[3, 4]) | {"frame": np.array([1180, 20])}
+    assert len(find_failures(raw, "most_confident", ["overall"], 5)) == 1
+
+
+def test_known_and_new_road_are_listed_apart_and_nothing_twice():
+    raw = fake_results([9.0, 8.0, 3.0, 2.0], [True, True, False, False])
+    found = find_failures(raw, "most_confident", ["overall", "known-road", "new-road", "sharp-curve"], 1)
+    assert [(f["group"], f["example"]) for f in found] == [("overall", 0), ("known-road", 1), ("new-road", 2)]
+    assert [f["road"] for f in found] == ["seen in training", "seen in training", "new"]
+    assert found[0]["sideways_m"] == 9.0
 
 
 def test_explanations():
     assert explain(straight(25.0), straight(20.0)) == "too far ahead (expected more speed), 15.0 m"
     assert explain(straight(20.0) + [0, 2.0], straight(20.0)) == "too far right, 2.0 m"
+    fast_and_right = straight(25.0) + [0, 2.0]
+    assert explain(fast_and_right, straight(20.0), sideways=True) == "too far right, 2.0 m"
     south = straight(20.0) * [-1, 1]  # direction of travel turned round: right and left swap
     assert explain(south + [0, 2.0], south) == "too far left, 2.0 m"
 

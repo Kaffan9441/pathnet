@@ -139,6 +139,8 @@ Why: the claim "works on drives it has never seen" is only true if no piece of a
 
 All these drives are commutes on one ~18 km road, so in the first split almost all of the validation and test road was also driven in training. A score from it must say so. In the second split, no scored frame is within 15 m of a training frame, and training stays 300 m away from the held-out stretches.
 
+A split file never changes once a model has used it. `scripts/make_split.py` names new files after the chunks it finds (`splits/chunks1-10.json`) and only checks a file that already exists. Its `--geographic` option assumes the road of chunks 1-3, so other chunks need their own stretches chosen.
+
 ### Camera angles
 
 Direction of travel as each camera sees it, measured on training drives:
@@ -150,7 +152,7 @@ Direction of travel as each camera sees it, measured on training drives:
 
 Baselines and drawings use the angles of the car in question.
 
-**Done when:** `pytest` passes and `scripts/make_split.py` reproduces the committed file.
+**Done when:** `pytest` passes and `scripts/make_split.py` says the committed file is reproduced exactly (with only chunks 1-3 in the data folder).
 
 ---
 
@@ -230,8 +232,9 @@ The measured speed comes from the recorded GPS/motion-sensor poses, averaged ove
 
 - `src/pathnet/mining.py`, `scripts/mine_failures.py --run NAME`
   - 20 different moments: at most one per 15 s of a drive, so one bad corner does not fill the list.
-  - 10 with the worst overall error (mostly speed) and 10 with the worst sideways error (steering).
-  - For each: a video clip, what went wrong in words, speed, curve and light.
+  - Five each of: worst overall error (mostly speed), and worst sideways error on road seen in training, on new road, and on sharp curves. Known and new road are listed apart because a model can do well on the first by remembering the route.
+  - `--only new-road --each 20` looks at one group in depth.
+  - For each: a video clip, what went wrong in words, speed, curve, road and light.
 - Validation drives only. Studying test failures would leak them into the next model.
 
 **Done when:** `runs/NAME/failures/` has 20 clips, `summary.md` and `overview.jpg`.
@@ -256,7 +259,7 @@ The goal is under 50 ms per frame. If plain PyTorch already manages that, Tensor
 
 - `src/pathnet/draw.py`, `src/pathnet/video.py`, `scripts/make_demo.py --run NAME`
   - One stretch per validation drive, chosen by how much the road bends, not by how well the model does.
-  - Ends with the worst moment found in Step 8.
+  - Ends with the worst moment found in Step 8, and the worst one on new road.
   - The FPS counter covers decoding, crop, model and drawing, measured while the video is made.
 
 **Done when:** `runs/NAME/demo.mp4` plays.

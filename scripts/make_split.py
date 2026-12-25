@@ -1,7 +1,7 @@
 """Step 3B: choose which whole drives are for training, validation and testing.
 
 Usage:
-    uv run python scripts/make_split.py [DATA_DIR] [--out splits/chunks1-3.json]
+    uv run python scripts/make_split.py [DATA_DIR] [--out FILE]
 
     uv run python scripts/make_split.py --geographic --out splits/geographic.json
 
@@ -16,6 +16,7 @@ training drives only.
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -28,10 +29,17 @@ from pathnet.splits import SPLITS, car_of, in_area, make_areas, road_overlap, sa
 REFERENCE_POINT = (-2713211.6, -4266767.2, 3874714.6)  # on the road, in metres from the Earth's centre
 
 
+def chunk_names(segments: list[Path]) -> str:
+    """"chunks1-3" for Chunk_1 to Chunk_3, "chunks1-2-5" if some are missing."""
+    numbers = sorted({int(s.parts[-3].removeprefix("Chunk_")) for s in segments})
+    whole = numbers == list(range(numbers[0], numbers[-1] + 1)) and len(numbers) > 1
+    return "chunks" + (f"{numbers[0]}-{numbers[-1]}" if whole else "-".join(map(str, numbers)))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("data", nargs="?", type=Path, default=Path.home() / "data/comma2k19")
-    parser.add_argument("--out", type=Path, default=Path("splits/chunks1-3.json"))
+    parser.add_argument("--out", type=Path, help="default: named after the chunks found, e.g. splits/chunks1-3.json")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--geographic", action="store_true", help="also hold out two stretches of road")
     parser.add_argument("--val-km", type=float, nargs=2, default=(2.0, 4.0), help="held-out stretch (north_km)")
@@ -39,8 +47,14 @@ def main() -> None:
     parser.add_argument("--buffer-km", type=float, default=0.3)
     args = parser.parse_args()
 
+    segments = find_segments(args.data)
+    if args.out is None:
+        args.out = Path("splits") / f"{chunk_names(segments)}{'-geographic' if args.geographic else ''}.json"
+    if args.out.exists():
+        print(f"{args.out} exists: a split must not change once a model has used it, so this only checks it")
+
     parts: dict[str, list[dict]] = {}
-    for seg in find_segments(args.data):
+    for seg in segments:
         parts.setdefault(seg.parent.name, []).append(segment_samples(seg))
     drives = {d: {k: np.concatenate([p[k] for p in ps]) for k in ps[0]} for d, ps in parts.items()}
     info = {d: (float(np.median(v["speed"])) if len(v["speed"]) else 0.0, len(parts[d])) for d, v in drives.items()}
@@ -80,10 +94,16 @@ def main() -> None:
     rule = "whole drives only; one val and one test drive per car and speed group"
     if areas:
         rule += "; val and test only on their own stretch of road, which training never comes near"
-    save_manifest(args.out, {
+    manifest = {
         "rule": rule, "seed": args.seed, "minutes": minutes, **({"areas": areas} if areas else {}), "drives": split, "cars": cars, "typical_speed_mps": round(typical, 2), "stats": stats,
-    })
-    print(f"saved {args.out}")
+    }
+    if not args.out.exists():
+        save_manifest(args.out, manifest)
+        print(f"saved {args.out}")
+    elif json.loads(args.out.read_text()) == json.loads(json.dumps(manifest)):
+        print(f"{args.out} is reproduced exactly")
+    else:
+        raise SystemExit(f"{args.out} would change. Use another --out name for a new split")
 
 
 if __name__ == "__main__":
