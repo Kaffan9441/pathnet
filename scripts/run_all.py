@@ -23,6 +23,7 @@ from pathnet.evaluation import file_hash
 
 REPO = Path(__file__).resolve().parents[1]
 BUSY_MB = 1500  # more GPU memory than this in use means another job is running
+QUIET_MB, QUIET_PERCENT = 1000, 15  # for timing. The Windows desktop alone was seen using about 300 MB
 
 
 def gpu_memory_used() -> int | None:
@@ -42,6 +43,34 @@ def wait_for_gpu(limit_hours: float) -> None:
             raise SystemExit(f"the GPU was still busy ({used} MB) after {limit_hours} h")
         print(f"{time.strftime('%H:%M')} GPU busy ({used} MB used), waiting", flush=True)
         time.sleep(120)
+
+
+def gpu_load() -> tuple[int, int] | None:
+    """(memory in MB, percent busy)"""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=30, check=True).stdout
+        memory, percent = out.splitlines()[0].split(",")
+        return int(memory), int(percent)
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def wait_for_quiet_gpu(limit_hours: float, readings: int = 3) -> bool:
+    """Timing next to another job measures the other job. Wait for several quiet readings in a row."""
+    start, quiet = time.time(), 0
+    while quiet < readings:
+        load = gpu_load()
+        if load is None:
+            return True  # no nvidia-smi: nothing to wait for
+        quiet = quiet + 1 if load[0] <= QUIET_MB and load[1] <= QUIET_PERCENT else 0
+        if quiet == 0:
+            if time.time() - start > limit_hours * 3600:
+                print(f"the GPU never became quiet (last: {load[0]} MB, {load[1]}% busy); not timing", flush=True)
+                return False
+            print(f"{time.strftime('%H:%M')} waiting for a quiet GPU to time on ({load[0]} MB, {load[1]}% busy)", flush=True)
+        time.sleep(10 if quiet else 60)
+    return True
 
 
 def stage_key(name: str, command: list[str], checkpoint: Path) -> dict:
@@ -102,7 +131,7 @@ def main() -> None:
         raise SystemExit("training failed")
     results = {"evaluate": run_stage("evaluate", [script("evaluate", *named, *where)], run)}
     results["mine"] = results["evaluate"] and run_stage("mine", [script("mine_failures", *named, "--split", split)], run)
-    results["export"] = run_stage("export", [script("export", *named, *where)], run)
+    results["export"] = wait_for_quiet_gpu(args.wait_hours) and run_stage("export", [script("export", *named, *where)], run)
     results["demo"] = run_stage("demo", [script("make_demo", *named, *where)], run)
     failed = [name for name, ok in results.items() if not ok]
     print(f"finished; results are in {run}" + (f"; FAILED: {failed}" if failed else ""), flush=True)

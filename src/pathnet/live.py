@@ -9,7 +9,8 @@ and give the same output, so they can be timed and checked against each other.
 """
 
 import json
-from collections import deque
+import re
+from collections import Counter, deque
 from dataclasses import asdict
 from pathlib import Path
 
@@ -114,7 +115,8 @@ class OnnxEngine:
 def build_tensorrt(onnx_file: Path, engine_file: Path) -> None:
     """Compile an ONNX file for this machine's GPU. Takes a while; the result is only valid here.
 
-    TensorRT 11 takes the precision from the file itself, so an fp16 engine needs an fp16 file.
+    TensorRT 11 always computes in the number types written in the file ("strongly typed"), so an
+    fp16 engine needs an fp16 file. engine_precision() checks that it came out that way.
     """
     import tensorrt as trt
 
@@ -124,10 +126,57 @@ def build_tensorrt(onnx_file: Path, engine_file: Path) -> None:
     parser = trt.OnnxParser(network, logger)
     if not parser.parse(onnx_file.read_bytes()):
         raise RuntimeError("\n".join(str(parser.get_error(i)) for i in range(parser.num_errors)))
-    serialized = builder.build_serialized_network(network, builder.create_builder_config())
+    config = builder.create_builder_config()
+    config.profiling_verbosity = trt.ProfilingVerbosity.DETAILED  # keeps what engine_precision() reads
+    serialized = builder.build_serialized_network(network, config)
     if serialized is None:
         raise RuntimeError(f"TensorRT could not build {onnx_file.name}")
     engine_file.write_bytes(bytes(serialized))
+
+
+def onnx_precision(files: list[Path]) -> Counter:
+    """How many of the layers that do the heavy work (those with weights) use each number type."""
+    import onnx
+
+    found = Counter()
+    for file in files:
+        graph = onnx.load(str(file)).graph
+        types = {t.name: onnx.TensorProto.DataType.Name(t.data_type) for t in graph.initializer}
+        found.update({"FLOAT16": "fp16", "FLOAT": "fp32"}.get(types.get(n.input[1]), "other")
+                     for n in graph.node if n.op_type in ("Conv", "Gemm", "MatMul"))
+    return found
+
+
+def layer_types(information: str) -> Counter:
+    """Number types of the layers in TensorRT's own description of a finished engine (JSON)."""
+    found = Counter()
+    for layer in json.loads(information).get("Layers", []):
+        if not isinstance(layer, dict):
+            continue
+        text = " ".join(str(v) for out in layer.get("Outputs", []) for k, v in out.items() if "type" in k.lower())
+        half, full = re.search(r"half|fp16|float16", text, re.I), re.search(r"float\b|fp32|float32", text, re.I)
+        if half or full:
+            found["fp16" if half else "fp32"] += 1
+    return found
+
+
+def engine_precision(files: list[Path]) -> Counter:
+    import tensorrt as trt
+
+    found = Counter()
+    for file in files:
+        engine = trt.Runtime(trt.Logger(trt.Logger.WARNING)).deserialize_cuda_engine(file.read_bytes())
+        found.update(layer_types(engine.create_engine_inspector().get_engine_information(trt.LayerInformationFormat.JSON)))
+    return found
+
+
+def precision_text(found: Counter, wanted: str) -> str:
+    """For the timing report: what the engine really computes in, not what it was asked for."""
+    total = sum(found.values())
+    if not total:
+        return "not verified"
+    share = found[wanted] / total
+    return f"{wanted} in {found[wanted]} of {total} layers" + ("" if share >= 0.9 else ": NOT really " + wanted)
 
 
 class _TensorRTNetwork:
@@ -139,6 +188,7 @@ class _TensorRTNetwork:
         self._runtime = trt.Runtime(trt.Logger(trt.Logger.WARNING))
         self._engine = self._runtime.deserialize_cuda_engine(engine_file.read_bytes())
         self._context = self._engine.create_execution_context()
+        self._context.nvtx_verbosity = trt.ProfilingVerbosity.NONE  # detailed markers would slow it down
         self.inputs, self.outputs = [], {}
         types = {trt.DataType.FLOAT: torch.float32, trt.DataType.HALF: torch.float16}
         for i in range(self._engine.num_io_tensors):

@@ -57,3 +57,13 @@ def test_waits_while_the_gpu_is_busy(monkeypatch):
     monkeypatch.setattr(run_all.time, "sleep", naps.append)
     run_all.wait_for_gpu(1.0)
     assert len(naps) == 2
+
+
+def test_timing_waits_for_several_quiet_readings_in_a_row(monkeypatch):
+    # training, the end of training, a short dip, busy again, then just the Windows desktop
+    readings, naps = iter([(6500, 99), (300, 2), (900, 60), (310, 5), (300, 0), (320, 3)]), []
+    monkeypatch.setattr(run_all, "gpu_load", lambda: next(readings))
+    monkeypatch.setattr(run_all.time, "sleep", naps.append)
+    assert run_all.wait_for_quiet_gpu(1.0) and next(readings, None) is None
+    monkeypatch.setattr(run_all, "gpu_load", lambda: (6500, 99))
+    assert not run_all.wait_for_quiet_gpu(-1.0)

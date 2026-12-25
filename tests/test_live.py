@@ -1,8 +1,12 @@
+import json
+
 import numpy as np
 import pytest
 import torch
 
-from pathnet.live import LivePredictor, OnnxEngine, TorchEngine, export_onnx
+from pathnet.live import (
+    LivePredictor, OnnxEngine, TorchEngine, export_onnx, layer_types, onnx_precision, precision_text,
+)
 from pathnet.model import ModelConfig, PathNet
 from pathnet.preprocess import OUT_H, OUT_W
 from pathnet.samples import HISTORY
@@ -67,6 +71,9 @@ def test_exported_files_give_the_same_answer(video, tmp_path, options):
     model = fake_model(**options)
     files = export_onnx(model, tmp_path)
     assert set(files) == {"encoder_fp32", "encoder_fp16", "head_fp32", "head_fp16"}
+    for precision in ("fp32", "fp16"):
+        found = onnx_precision([files[f"{part}_{precision}"] for part in ("encoder", "head")])
+        assert set(found) == {precision} and found[precision] > 80  # every layer with weights
     assert files["encoder_fp16"].stat().st_size < 0.6 * files["encoder_fp32"].stat().st_size
 
     def answer(engine):
@@ -80,3 +87,12 @@ def test_exported_files_give_the_same_answer(video, tmp_path, options):
         paths, scores = answer(OnnxEngine(tmp_path, precision, allow_cpu=True))
         np.testing.assert_allclose(paths, reference[0], atol=tolerance)
         np.testing.assert_allclose(scores, reference[1], atol=0.01)
+
+
+def test_precision_label_says_what_was_really_built():
+    def described(kinds):
+        return json.dumps({"Layers": [{"Name": "a", "Outputs": [{"Name": "x", "Format/Datatype": k}]} for k in kinds]})
+
+    assert precision_text(layer_types(described(["Half"] * 19 + ["Float"])), "fp16") == "fp16 in 19 of 20 layers"
+    assert "NOT really fp16" in precision_text(layer_types(described(["FP32 NCHW"] * 9 + ["FP16 NCHW"])), "fp16")
+    assert precision_text(layer_types('{"Layers": ["only", "names"]}'), "fp16") == "not verified"

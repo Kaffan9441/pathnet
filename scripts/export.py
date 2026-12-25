@@ -14,13 +14,17 @@ import argparse
 import json
 import time
 import traceback
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from pathnet.draw import draw_map, draw_paths
-from pathnet.live import ENGINES, LivePredictor, TorchEngine, build_tensorrt, export_onnx, make_engine, pair_gap_of
+from pathnet.live import (
+    ENGINES, LivePredictor, TorchEngine, build_tensorrt, engine_precision, export_onnx, make_engine, onnx_precision,
+    pair_gap_of, precision_text,
+)
 from pathnet.metrics import safest_choice
 from pathnet.preprocess import crop_resize, decode_frames
 from pathnet.samples import find_segments
@@ -59,6 +63,23 @@ def run_engine(engine, pair_gap: int, video: Path, n_frames: int, pitch: float) 
             for stage, a, b in zip(STAGES, marks, marks[1:]):
                 times[stage].append((b - a) * 1000)
     return times, np.array(answers)
+
+
+def computes_in(kind: str, engine, folder: Path, precision: str) -> str:
+    """Checked after the fact, so that a row called fp16 cannot quietly be fp32."""
+    parts = ("encoder", "head")
+    if kind == "pytorch":
+        layers = [m for part in (engine.encoder, engine.head) for m in part.modules()
+                  if isinstance(m, (torch.nn.Conv1d, torch.nn.Conv2d, torch.nn.Linear))]
+        found = Counter("fp16" if m.weight.dtype == torch.float16 else "fp32" for m in layers)
+    elif kind == "onnxruntime":
+        found = onnx_precision([folder / f"{p}_{precision}.onnx" for p in parts])
+    else:
+        try:
+            found = engine_precision([folder / f"{p}_{precision}.engine" for p in parts])
+        except Exception as error:  # the timing is still valid; only the label is in doubt
+            return f"not verified ({type(error).__name__})"
+    return precision_text(found, precision)
 
 
 def summary(times: dict[str, list]) -> dict:
@@ -107,7 +128,7 @@ def main() -> None:
                         build_tensorrt(folder / f"{part}_{precision}.onnx", folder / f"{part}_{precision}.engine")
                 engine = make_engine(kind, load_model(run / "best.pt", device), folder, precision, args.allow_cpu)
                 times, paths = run_engine(engine, gap, video, args.frames, pitch)
-                row = summary(times) | {"engine": engine.name}
+                row = summary(times) | {"engine": engine.name, "computes_in": computes_in(kind, engine, folder, precision)}
                 row["furthest_from_pytorch_fp32_m"] = round(float(np.abs(paths - reference).max()), 4)
                 results[label] = row
                 print(f"{label}: {row}", flush=True)
@@ -119,7 +140,7 @@ def main() -> None:
     report = {"gpu": gpu, "video": f"{video.parts[-3]}/{video.parts[-2]}", "budget_ms": BUDGET_MS,
               "engines": results, "failed": failed}
     (run / "timing.json").write_text(json.dumps(report, indent=2) + "\n")
-    columns = [*STAGES, "model_only", "total_median", "total_p99", "fps_median", "furthest_from_pytorch_fp32_m"]
+    columns = [*STAGES, "model_only", "total_median", "total_p99", "fps_median", "furthest_from_pytorch_fp32_m", "computes_in"]
     lines = [f"GPU: {gpu}. Milliseconds per frame (median unless p99), one frame at a time.", "",
              "| engine | " + " | ".join(columns) + " |", "|---" * (len(columns) + 1) + "|"]
     lines += [f"| {k} | " + " | ".join(str(r[c]) for c in columns) + " |" for k, r in results.items()]

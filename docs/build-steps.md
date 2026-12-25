@@ -245,7 +245,7 @@ The measured speed comes from the recorded GPS/motion-sensor poses, averaged ove
 
 - `src/pathnet/live.py`: runs one frame at a time. Each frame is encoded once and remembered for 0.8 s, so a new frame costs one pass through the backbone, not five.
 - `scripts/export.py --run NAME` (after `uv sync --group deploy`)
-  - Writes ONNX files in fp32 and fp16. TensorRT 11 takes its precision from the file, so an fp16 engine needs an fp16 file.
+  - Writes ONNX files in fp32 and fp16. TensorRT 11 takes its precision from the file, so an fp16 engine needs an fp16 file. The timing report's "computes_in" column is read back from the finished engine, so a row called fp16 can't quietly be fp32.
   - Times PyTorch, ONNX Runtime and TensorRT the same way on the same video: decode, crop, encode, decide, draw.
   - Checks how far each engine's paths are from plain PyTorch, in metres.
 
