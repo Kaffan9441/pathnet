@@ -40,6 +40,11 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=d.lr)
     parser.add_argument("--workers", type=int, default=d.workers)
     parser.add_argument("--flip", action="store_true", help="also train on mirrored examples")
+    parser.add_argument("--augment", choices=("light", "strong"), default=d.augment, help="see augment.py")
+    parser.add_argument("--average", type=float, default=d.average,
+                        help="keep a running average of the weights, e.g. 0.999 (0 = off)")
+    parser.add_argument("--dropout", type=float, default=d.model.dropout)
+    parser.add_argument("--weight-decay", type=float, default=d.weight_decay)
     parser.add_argument("--anneal-from", type=float, default=d.anneal_from,
                         help="start the annealed winner-takes-all loss at this many metres (0 = plain)")
     args = parser.parse_args()
@@ -50,7 +55,8 @@ def main() -> None:
                         handlers=[logging.StreamHandler(), logging.FileHandler(out / "train.log")])
     config = TrainConfig(
         model=ModelConfig(args.backbone, args.paths, use_speed=args.use_speed, pair_gap=args.pair_gap,
-                          speed_head=args.speed_head), change_speed=args.change_speed, epochs=args.epochs,
+                          speed_head=args.speed_head, dropout=args.dropout),
+        augment=args.augment, average=args.average, weight_decay=args.weight_decay, change_speed=args.change_speed, epochs=args.epochs,
         samples_per_epoch=args.samples_per_epoch, batch_size=args.batch_size, lr=args.lr, workers=args.workers,
         anneal_from=args.anneal_from, flip=args.flip)
     (out / "config.json").write_text(json.dumps(asdict(config), indent=2) + "\n")

@@ -1,5 +1,6 @@
 """Training loop: mixed precision, resumable, one JSON line of results per epoch."""
 
+import copy
 import json
 import logging
 import math
@@ -12,6 +13,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
+from pathnet.augment import strong
 from pathnet.dataset import EpochSampler, PathDataset
 from pathnet.loss import path_loss
 from pathnet.metrics import MOVING, path_errors, pick
@@ -33,6 +35,8 @@ class TrainConfig:
     val_every: int = 10  # validate on every 10th frame
     seed: int = 0
     flip: bool = False  # also train on mirrored examples
+    augment: str = "light"  # "light": brightness and contrast; "strong": see augment.py
+    average: float = 0.0  # e.g. 0.999: validate and keep a running average of the weights
     change_speed: float = 0.0  # share of training examples played at 0.5, 1.5 or 2 times the speed
     speed_weight: float = 0.3  # share of the speed estimate in the loss, if the model makes one
     anneal_from: float = 0.0  # metres; > 0 turns on the annealed loss, cooling over the first half of training
@@ -93,7 +97,8 @@ def autocast(device: torch.device):
 
 
 def step(model, scaler, batch, device, micro_batch: int, augment: bool = True,
-         temperature: float = 0.0, flip: bool = False, speed_weight: float = 0.3) -> dict[str, torch.Tensor]:
+         temperature: float = 0.0, flip: bool = False, speed_weight: float = 0.3,
+         strong_augment: bool = False) -> dict[str, torch.Tensor]:
     """Forward and backward for one batch, in pieces of `micro_batch` if it does not fit at once."""
     batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
     total, n = {}, len(batch["path"])
@@ -102,7 +107,9 @@ def step(model, scaler, batch, device, micro_batch: int, augment: bool = True,
         frames, truth = part["frames"], part["path"]
         if flip:
             frames, truth = mirror_half(frames, truth)
-        if augment:
+        if augment and strong_augment:
+            frames, truth = strong(frames, truth)
+        elif augment:
             frames = jitter(frames)
         with autocast(device):
             paths, scores, speed = model.forward_with_speed(frames, part["speed"] if model.config.use_speed else None)
@@ -132,6 +139,28 @@ class SpeedWatch:
         slow = rate < self.drop * self.best
         self.best = max(self.best, rate)
         return slow
+
+
+class RunningAverage:
+    """A smoothed copy of the model. Its weights follow the trained ones slowly.
+
+    Single steps jump around, and validation jumps with them. The average is steadier and
+    usually does better on new data. Early on it follows faster, so the untrained start is forgotten.
+    """
+
+    def __init__(self, model: PathNet, decay: float):
+        self.decay, self.steps = decay, 0
+        self.model = copy.deepcopy(model).eval().requires_grad_(False)
+
+    @torch.no_grad()
+    def update(self, model: PathNet) -> None:
+        self.steps += 1
+        decay = min(self.decay, self.steps / (self.steps + 10))
+        for mine, new in zip(self.model.state_dict().values(), model.state_dict().values(), strict=True):
+            if mine.is_floating_point():
+                mine.lerp_(new, 1 - decay)
+            else:
+                mine.copy_(new)
 
 
 def random_state(device: torch.device) -> dict[str, torch.Tensor]:
@@ -197,7 +226,8 @@ def validate(model, dataset, loader, device) -> dict[str, float]:
     out = {}
     for name, p in chosen.items():
         errors = path_errors(p, truth)
-        out |= {f"{name}/{k}": round(float(errors[k][moving].mean()), 4) for k in ("ade", "at_3s", "sideways_3s")}
+        out |= {f"{name}/{k}": round(float(errors[k][moving].mean()), 4) for k in ("ade", "along", "sideways", "at_3s", "sideways_3s")}
+        out[f"{name}/score"] = round(math.sqrt(out[f"{name}/along"] * out[f"{name}/sideways"]), 4)  # docs/experiments.md
         # Speed the path implies over its first 0.5 s, against the car's speed (m/s).
         implied = np.linalg.norm(p[moving, 4], axis=-1) / 0.5
         out[f"{name}/speed"] = round(float(np.abs(implied - dataset.columns["speed"][moving]).mean()), 3)
@@ -255,7 +285,9 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
         0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * min(s / total_steps, 1.0)))))
     scaler = torch.amp.GradScaler(device.type, enabled=device.type == "cuda")
 
-    first_epoch, best_ade = 0, math.inf
+    average = RunningAverage(model, config.average) if config.average else None
+
+    first_epoch, best_score = 0, math.inf
     if resume is not None:
         if changed := changed_settings(json.loads(resume["train_config"]), config):
             raise ValueError(f"{last} was trained with other settings ({changed}); use a new --run name")
@@ -265,8 +297,11 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
         scaler.load_state_dict(resume["scaler"])
         if "random_state" in resume:  # older checkpoints do not have it
             restore_random_state(resume["random_state"])
-        first_epoch, best_ade = resume["epoch"] + 1, resume["best_ade"]
-        log.info("resuming at epoch %d (best so far %.3f m)", first_epoch, best_ade)
+        if average:
+            average.model.load_state_dict(resume["average"])
+            average.steps = resume["average_steps"]
+        first_epoch, best_score = resume["epoch"] + 1, resume.get("best_score", math.inf)
+        log.info("resuming at epoch %d (best score so far %.3f)", first_epoch, best_score)
 
     if first_epoch >= config.epochs:
         return best
@@ -284,13 +319,15 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
                 log.info("batch of %d in pieces of %d", config.batch_size, micro_batch)
             temperature = temperature_at((epoch * len(loader) + i) / total_steps, config.anneal_from)
             parts = step(model, scaler, batch, device, micro_batch, temperature=temperature, flip=config.flip,
-                         speed_weight=config.speed_weight)
+                         speed_weight=config.speed_weight, strong_augment=config.augment == "strong")
             scaler.unscale_(optimizer)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
             scaler.step(optimizer)
             scaler.update()
             optimizer.zero_grad(set_to_none=True)
             schedule.step()
+            if average:
+                average.update(model)
             for k, v in parts.items():
                 sums[k] = sums.get(k, 0.0) + v
             if (i + 1) % 100 == 0 or i + 1 == len(loader):
@@ -314,19 +351,21 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
         wins = sums.pop("wins")
         row["train_win_share"] = (wins / wins.sum()).double().cpu().numpy().round(3).tolist()
         row |= {k: round(float(v) / len(loader), 4) for k, v in sums.items()}
-        row |= validate(model, val_set, val_loader, device)
+        judged = average.model if average else model
+        row |= validate(judged, val_set, val_loader, device)
         if device.type == "cuda":
             row["peak_gpu_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
         log.info("epoch %d: %s", epoch, row)
         log_file.write(json.dumps(row) + "\n")
         log_file.flush()
 
-        ade = row["most_confident/ade"]
-        is_best, best_ade = ade < best_ade, min(ade, best_ade)
-        weights = {"model": model.state_dict(), "model_config": asdict(config.model), "epoch": epoch, "val": row}
+        score = row["most_confident/score"]
+        is_best, best_score = score < best_score, min(score, best_score)
+        about = {"model_config": asdict(config.model), "epoch": epoch, "val": row}
         if is_best:
-            save_checkpoint(best, **weights)
-        save_checkpoint(last, **weights, optimizer=optimizer.state_dict(), schedule=schedule.state_dict(),
-                        scaler=scaler.state_dict(), best_ade=best_ade, train_config=json.dumps(asdict(config)),
+            save_checkpoint(best, model=judged.state_dict(), **about)
+        extra = {"average": average.model.state_dict(), "average_steps": average.steps} if average else {}
+        save_checkpoint(last, model=model.state_dict(), **about, **extra, optimizer=optimizer.state_dict(), schedule=schedule.state_dict(),
+                        scaler=scaler.state_dict(), best_score=best_score, train_config=json.dumps(asdict(config)),
                         random_state=random_state(device))
     return best

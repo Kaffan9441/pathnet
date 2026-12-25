@@ -36,6 +36,7 @@ class ModelConfig:
     feature_dim: int = 256
     use_speed: bool = False  # True gives the model the measured speed; the main model is video only
     pair_gap: int = 0  # > 0: encode each frame together with the one this many frames earlier
+    dropout: float = 0.0  # share of features hidden at random during training
     speed_head: bool = False  # also estimate speed: an extra answer to learn from, never an input
 
 
@@ -90,6 +91,7 @@ class Head(nn.Module):
         self.time = nn.Sequential(nn.Conv1d(d, d, 3), nn.SiLU(), nn.Conv1d(d, d, 3), nn.SiLU(), nn.Flatten())
         assert len(HISTORY) == 5  # two width-3 convolutions turn exactly 5 time steps into 1
         self.use_speed = config.use_speed
+        self.dropout = nn.Dropout(config.dropout)
         self.mix = nn.Sequential(nn.Linear(d + config.use_speed, d), nn.SiLU())
         self.paths = nn.Linear(d, self.k * N_POINTS * 2)
         self.scores = nn.Linear(d, self.k)
@@ -103,7 +105,7 @@ class Head(nn.Module):
         return self.path_and_scores(x)
 
     def summary(self, features, speed=None) -> torch.Tensor:
-        x = self.time(features.transpose(1, 2))
+        x = self.dropout(self.time(self.dropout(features).transpose(1, 2)))
         if self.use_speed:
             x = torch.cat([x, (speed.to(x.dtype).view(-1, 1) - 20) / 10], dim=1)
         return self.mix(x)
