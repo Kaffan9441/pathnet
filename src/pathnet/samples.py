@@ -9,6 +9,7 @@ from pathnet.labels import FPS, HORIZON_S, quat_to_rotation, segment_labels
 HISTORY = (16, 12, 8, 4, 0)  # frames before "now" that the model sees, oldest first (0.2 s apart)
 FUTURE = int(HORIZON_S * FPS)
 MOTION_WINDOW = 4  # frames; speed and turn rate come from the last 0.2 s, never from the future
+MAX_SPEED = 60.0  # m/s; a path or history faster than this is a broken recording, not driving
 MAX_TIME_ERROR = 0.03  # s; a window whose clock is off by more has dropped frames
 
 
@@ -42,6 +43,15 @@ def motion(positions, orientations, now) -> tuple[np.ndarray, np.ndarray]:
     return speed, np.arctan2(turn[:, 1, 0], turn[:, 0, 0]) / dt
 
 
+def is_plausible(paths: np.ndarray, history: np.ndarray) -> np.ndarray:
+    """False where a path (N x 30 x 2) or motion history (N x 4 x 2) is not finite or impossibly fast."""
+    steps = np.diff(np.concatenate([np.zeros_like(paths[:, :1]), paths], axis=1), axis=1)
+    fastest = np.linalg.norm(steps, axis=-1).max(axis=1) / (HORIZON_S / paths.shape[1])
+    with np.errstate(invalid="ignore"):  # comparisons with NaN are False, which is what we want
+        return np.isfinite(paths).all(axis=(1, 2)) & np.isfinite(history).all(axis=(1, 2)) & (
+            fastest <= MAX_SPEED) & (history[..., 0].max(axis=1) <= MAX_SPEED)
+
+
 def segment_samples(segment_dir: Path) -> dict[str, np.ndarray]:
     """Frame numbers, true paths (forward, right), speed, turn rate and position of usable frames."""
     segment_dir = Path(segment_dir)
@@ -57,14 +67,17 @@ def segment_samples(segment_dir: Path) -> dict[str, np.ndarray]:
     now = usable_frames(times)
     if len(now) and not np.array_equal(frames[now], now):
         raise ValueError(f"{saved} does not match the poses; delete it and rerun")
-    speed, yaw_rate = motion(positions, orientations, now)
+    path = paths[now, :, :2]
+    # Speed and turn rate at 0.6, 0.4, 0.2 and 0 s ago: N x 4 x 2.
+    history = np.stack([np.stack(motion(positions, orientations, now - back), axis=1) for back in HISTORY[1:]], axis=1)
+    keep = is_plausible(path, history)
+    now, path, history = now[keep], path[keep], history[keep]
     return {
         "frame": now.astype(np.int32),
-        "path": paths[now, :, :2].astype(np.float32),
-        "speed": speed.astype(np.float32),
-        "yaw_rate": yaw_rate.astype(np.float32),
-        "history": np.stack([np.stack(motion(positions, orientations, now - back), axis=1)
-                             for back in HISTORY[1:]], axis=1).astype(np.float32),  # N x 4 x (speed, turn rate)
+        "path": path.astype(np.float32),
+        "speed": history[:, -1, 0].astype(np.float32),
+        "yaw_rate": history[:, -1, 1].astype(np.float32),
+        "history": history.astype(np.float32),
         "position": positions[now],
         "near": paths[now, 4].astype(np.float32),  # 0.5 s ahead in 3D, for the camera mounting angles
     }

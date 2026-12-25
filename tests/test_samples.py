@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from pathnet.samples import motion, segment_samples, usable_frames
+from pathnet.samples import is_plausible, motion, segment_samples, usable_frames
 
 
 def yaw_quat(theta):
@@ -52,3 +52,14 @@ def test_segment_samples_match_the_drive(tmp_path):
     np.savez(tmp_path / "labels.npz", frames=np.arange(5, 145), paths=np.zeros((140, 30, 3)))
     with pytest.raises(ValueError, match="does not match"):
         segment_samples(tmp_path)
+
+
+def test_broken_recordings_are_dropped():
+    good = np.stack([np.arange(1, 31) * 3.0, np.zeros(30)], axis=1)  # 30 m/s
+    jump, missing = good.copy(), good.copy()
+    jump[10:, 0] += 50  # the position leaps 50 m in 0.1 s
+    missing[5, 1] = np.nan
+    history = np.tile([30.0, 0.0], (5, 4, 1))
+    history[3, 0, 0] = 200.0
+    history[4, 2, 1] = np.inf
+    assert is_plausible(np.stack([good, jump, missing, good, good]), history).tolist() == [True] + [False] * 4
