@@ -2,23 +2,50 @@
 
 **Camera-only trajectory prediction from real driving video.** Given the last second of dashcam frames, pathnet predicts where the car will drive over the next 3 seconds: several candidate paths, each with a confidence.
 
-> Status: three designs trained and compared on validation roads. The test set has **not** been scored yet, and speed on the GPU has not been measured yet. Both will be added here, good or bad.
+![pathnet on two held-out drives](docs/images/demo.gif)
 
-## What I found so far
+Blue: the predicted path. Green: where the car really went. First a highway curve it gets right, then one of its worst moments: the car turns left at a junction and the model expects it to go straight.
 
-On a stretch of road that no training drive comes within 300 m of (6 drives, 3,099 moving examples, most confident path, average error over 3 s in metres, lower is better):
+## Result
+
+Scored once, on 18 drives over road that no training drive comes within 300 m of (10,998 moving examples, average error over 3 s in metres, lower is better):
 
 | | total | along the road | sideways |
 | --- | ---: | ---: | ---: |
-| First design: each frame encoded alone | 4.56 | 4.43 | 0.45 |
-| **Current design: frames encoded in pairs, plus speed training** | **2.19** | **2.06** | **0.40** |
-| Current design + strong augmentation, flips, dropout, averaged weights | 2.75 | 2.60 | 0.44 |
-| *No camera, but told the car's speed (small network)* | 0.61 | 0.38 | 0.36 |
+| **pathnet, video only** | **1.11** | **1.02** | **0.24** |
+| *Small network with no camera, told the car's speed* | 0.62 | 0.19 | 0.54 |
+| *Keep turning at the same rate, told the car's speed* | 1.02 | 0.34 | 0.83 |
+| *Straight, told the car's speed* | 1.31 | 0.35 | 1.14 |
+| *Straight, at the average speed* | 15.60 | 15.55 | 0.67 |
 
-1. **The first design had learned the route, not how to drive it.** It was 0.21 m off sideways on roads it had trained on and 1.25 m off on new ones. That is why designs are now compared on road that was held out, not only on drives that were.
+- **Steering is where the camera helps.** pathnet's sideways error is less than half that of the network without a camera.
+- **Speed is where it loses.** The other models are told the car's speed. pathnet has to work it out from pixels, and that is nearly all of its error.
+- **Sharp curves are its weak spot:** 1.02 m sideways, against 0.63 m without a camera.
+- **Its confidence scores are weak.** On validation each of the five paths is the closest one 17 to 22% of the time, but the model picks the same path 95% of the time. Always picking the closest would cut the test error from 1.11 to 0.49 m.
+
+Full report: [results/test_geographic-all.md](results/test_geographic-all.md).
+
+### Speed
+
+Milliseconds per frame on an RTX 3060 Ti, one frame at a time, 600 frames. "Whole frame" includes decoding the video, cropping, the network and drawing.
+
+| | network | whole frame | slowest 1 in 100 |
+| --- | ---: | ---: | ---: |
+| PyTorch, FP32 | 9.9 | 17.9 | 26.9 |
+| ONNX Runtime, FP32 | 6.7 | 14.7 | 23.6 |
+| TensorRT, FP16 | 4.2 | 12.4 | 21.2 |
+
+Plain PyTorch is already fast enough, so TensorRT only adds room. Its paths move by up to 0.18 m from PyTorch's. All six variants: [results/timing_rtx-3060-ti.md](results/timing_rtx-3060-ti.md).
+
+## How it got there
+
+1. **The first design had learned the route, not how to drive it.** On validation it was 0.21 m off sideways on roads it had trained on and 1.25 m off on new ones. That is why designs are now compared on road that was held out, not only on drives that were.
 2. **It also couldn't see speed.** Each frame was encoded alone. In a small test on one clip played at half, normal and 1.5 times speed, it answered about 30 m/s every time. Encoding frames in pairs fixed that on the same clip.
-3. **Pairs and speed training cut the average error on new road by about half,** nearly all of it along the road. The rule for picking a winner [was written down](docs/experiments.md) before these runs were scored.
-4. **It still loses to a network that is told the car's speed.** pathnet has to work speed out from pixels. Above 90 km/h it steers a little better than that network (0.25 m against 0.32 m sideways). On sharp curves it is worse (0.97 m against 0.62 m).
+3. **Pairs and speed training cut the average error on new road by about half** (4.56 to 2.19 m on validation).
+4. **Strong augmentation made it worse** (2.75 m), so it was dropped.
+5. **3.3 times more video of the same road improved steering** (0.44 to 0.26 m sideways on the larger validation set).
+
+Every run, the rule for picking a winner and the one place I had to go beyond that rule are in [docs/experiments.md](docs/experiments.md).
 
 ## What it does
 
@@ -27,26 +54,16 @@ On a stretch of road that no training drive comes within 300 m of (6 drives, 3,0
 | **Self-supervised labels** | Training answers come from where the recorded car actually drove next (fused GNSS/IMU poses). No hand labelling. | working |
 | **Temporal model** | Sees 0.8 s of video, not a single photo. | working |
 | **Multiple paths + confidence** | Predicts five possible paths and a score for each, instead of one average. | working |
-| **Honest evaluation** | Whole drives held out, plus a second split where the *road* is new too. Compared with four baselines, one of them a network with no camera. | validation done, test not yet scored |
-| **Failure mining** | Finds 20 different moments where the model is most wrong and says how. | written, waiting for the final model |
-| **Real time** | PyTorch, ONNX Runtime and TensorRT timed the same way on an RTX 3060 Ti (8 GB) against a 50 ms (20 FPS) budget. | written, not yet run on the GPU |
+| **Honest evaluation** | Held-out drives on held-out road, with a winner's rule written down first and a test set scored once. Compared with four baselines, one of them a network with no camera. | working |
+| **Failure mining** | Finds 20 different moments where the model is most wrong and says how. | working |
+| **Real time** | About 18 ms per frame on an RTX 3060 Ti in plain PyTorch, from decoding to drawing. The budget is 50 ms (20 frames a second). | working |
 
 ## What to know before reading any number
 
-- **Most of the road repeats.** The data is two cars commuting on one ~18 km road. In the main split, only about 7% of validation and 3% of test minutes are on road that no training drive used. The [geographic split](docs/build-steps.md#step-3b-split-by-drive-and-the-loader) holds out road as well, and its score is the one that speaks for new places.
-- **Some baselines are told the car's speed.** The model is not; it must work it out from the video. They win on average error. Sideways error on curves is the fairest test of what the camera adds.
+- **The road repeats.** Two cars commute on one ~20 km road, so new drives alone would mostly test road seen in training. Two stretches of road are held out as well, 300 m away from anything used for training ([how](docs/build-steps.md#step-3b-split-by-drive-and-the-loader)).
+- **It is still one road in California.** Nothing here says how it does in another place, another country or snow.
+- **Some baselines are told the car's speed.** The model is not; it must work it out from the video. Two of the three beat it on average error; sideways error is the fairest test of what the camera adds.
 - **This is an open-loop test.** Predictions are compared with what a human driver did. Nothing here shows how the car would behave if it followed them, because small errors would build up and change what the camera sees.
-
-### What the baselines score on the main split
-
-Mostly roads that were also in training, so don't compare these with the new-road table above. Validation drives, moving frames, average error over 3 s in metres. These need no model:
-
-| | total | along the road | sideways |
-| --- | --- | --- | --- |
-| Straight, at the measured speed | 1.05 | 0.59 | 0.64 |
-| Same speed and turn rate as now (measured) | 0.74 | 0.57 | 0.31 |
-| Small network on measured motion, no camera | 0.47 | 0.28 | 0.29 |
-| Straight, at the average speed (not told the speed) | 11.97 | 11.84 | 0.67 |
 
 ## Progress
 
@@ -64,7 +81,7 @@ Nine frames from three drives (curve, highway, slow traffic):
 
 ## Scope, honestly
 
-- Data: chunks 1-3 of [comma2k19](https://github.com/commaai/comma2k19): 584 one-minute clips (9.7 hours) from California, 438 of them (7.3 hours) for training. Mostly highway, some city streets. pathnet claims path prediction on roads like these, nothing more.
+- Data: all ten chunks of [comma2k19](https://github.com/commaai/comma2k19), about 33 hours. 15.4 hours are used for training, because held-out drives and everything near the held-out road are left out. Two cars, one ~20 km stretch of California, mostly highway. pathnet claims path prediction on roads like these, nothing more.
 - Not a driving system. Nothing here controls a vehicle.
 
 ## Setup
@@ -79,8 +96,10 @@ uv run pytest
 With comma2k19 chunks unpacked in `~/data/comma2k19/Chunk_*`, one command does everything: preprocess, train, evaluate, mine failures, export, time and make the demo video. It can be stopped and started again.
 
 ```bash
-uv run --group deploy python scripts/run_all.py --run v1
+uv run --group deploy python scripts/run_all.py --run final --split splits/geographic-all.json -- --pair-gap 2 --speed-head --change-speed 0.5
 ```
+
+These are the settings of the final model (`m1b-motion-all` in the docs). It needs all ten chunks.
 
 [docs/build-steps.md](docs/build-steps.md) explains each step and how to run it alone.
 
@@ -94,7 +113,7 @@ src/pathnet/          the code
 tests/                tests (written before the code they check)
 scripts/              runnable scripts; run_all.py runs the rest
 splits/               which drives (and roads) are for training, validation and test
-results/              final test reports, written once
+results/              the final test, scored once, and the timing
 data/                 local datasets (not committed)
 ```
 
