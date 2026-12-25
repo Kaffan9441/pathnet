@@ -14,6 +14,7 @@ from torch.utils.data import Dataset, Sampler
 
 from pathnet.preprocess import CACHE_NAME, cache_is_valid
 from pathnet.samples import HISTORY, find_segments, segment_samples
+from pathnet.splits import in_area
 
 log = logging.getLogger(__name__)
 MAX_OPEN = 64  # memory-mapped files each loader process keeps open
@@ -23,7 +24,8 @@ FIELDS = ("path", "speed", "yaw_rate")
 class PathDataset(Dataset):
     """Examples from the given drives: five frames in, the car's true path out."""
 
-    def __init__(self, data_root: Path, drives: list[str], every: int = 1, need_frames: bool = True):
+    def __init__(self, data_root: Path, drives: list[str], every: int = 1, need_frames: bool = True,
+                 areas: dict | None = None, side: str = "train"):
         wanted = set(drives)
         self.segments: list[Path] = []
         columns: dict[str, list] = {k: [] for k in ("segment", "frame", "position", "history", *FIELDS)}
@@ -35,7 +37,9 @@ class PathDataset(Dataset):
                 no_cache += 1
                 continue
             samples = segment_samples(seg)
-            keep = samples["frame"] % every == 0
+            keep = (samples["frame"] % every == 0) & in_area(samples["position"], areas, side)
+            if not keep.any():
+                continue
             for k in ("frame", "position", "history", *FIELDS):
                 columns[k].append(samples[k][keep])
             columns["segment"].append(np.full(int(keep.sum()), len(self.segments), dtype=np.int32))
@@ -46,6 +50,11 @@ class PathDataset(Dataset):
             log.warning("%d segments have no valid cache and are left out", no_cache)
         self.columns = {k: np.concatenate(v) for k, v in columns.items()}
         self._open: OrderedDict[int, np.ndarray] = OrderedDict()  # filled separately in each loader process
+
+    @classmethod
+    def from_split(cls, data_root: Path, split: dict, side: str, every: int = 1, need_frames: bool = True):
+        """The examples on one side of a split file."""
+        return cls(data_root, split["drives"][side], every, need_frames, split.get("areas"), side)
 
     def __len__(self) -> int:
         return len(self.columns["frame"])

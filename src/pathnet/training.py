@@ -159,8 +159,8 @@ def train(config: TrainConfig, data_root: Path, split: dict, out_dir: Path) -> P
     out_dir.mkdir(parents=True, exist_ok=True)
     last, best = out_dir / "last.pt", out_dir / "best.pt"
 
-    train_set = PathDataset(data_root, split["drives"]["train"])
-    val_set = PathDataset(data_root, split["drives"]["val"], every=config.val_every)
+    train_set = PathDataset.from_split(data_root, split, "train")
+    val_set = PathDataset.from_split(data_root, split, "val", every=config.val_every)
     log.info("train: %d examples from %d segments; val: %d from %d", len(train_set),
              len(train_set.segments), len(val_set), len(val_set.segments))
     sampler = EpochSampler(len(train_set), config.samples_per_epoch, config.seed)

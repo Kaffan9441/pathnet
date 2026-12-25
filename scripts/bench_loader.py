@@ -27,7 +27,7 @@ def main() -> None:
     args = parser.parse_args()
 
     start = time.time()
-    data = PathDataset(args.data.expanduser(), load_manifest(args.split)["drives"]["train"])
+    data = PathDataset.from_split(args.data.expanduser(), load_manifest(args.split), "train")
     print(f"{len(data)} training examples indexed in {time.time() - start:.1f} s")
     for n, workers in enumerate(args.workers):
         sampler = EpochSampler(len(data), args.batches * args.batch_size, seed=n)  # new examples each time

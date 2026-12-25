@@ -45,6 +45,42 @@ def split_drives(info: dict[str, tuple[float, int]], seed: int = 0) -> dict[str,
     return {name: sorted(drives) for name, drives in out.items()}
 
 
+def north_km(position: np.ndarray, areas: dict) -> np.ndarray:
+    """How far north of the reference point each Earth-frame position (N x 3) is, in kilometres."""
+    return (np.asarray(position) - areas["origin"]) @ np.asarray(areas["north"]) / 1000
+
+
+def make_areas(origin: np.ndarray, val: tuple[float, float], test: tuple[float, float], buffer_km: float) -> dict:
+    """Held-out stretches of road, as ranges of north_km. Used by the geographic split.
+
+    All of chunks 1-3 follow one road running roughly north-south, so a band between two
+    north values cuts out one stretch of it, both directions and side roads included.
+    """
+    origin = np.asarray(origin, dtype=np.float64)
+    up = origin / np.linalg.norm(origin)
+    north = np.array([0.0, 0.0, 1.0]) - up[2] * up
+    return {"origin": origin.round(3).tolist(), "north": (north / np.linalg.norm(north)).round(9).tolist(),
+            "val_km": list(val), "test_km": list(test), "buffer_km": buffer_km}
+
+
+def in_area(position: np.ndarray, areas: dict | None, side: str) -> np.ndarray:
+    """Which positions may be used on this side of the split.
+
+    val and test: only their own stretch. train: everything at least buffer_km from both.
+    Without areas (the split by drive alone) every position is allowed.
+    """
+    if areas is None:
+        return np.ones(len(position), dtype=bool)
+    km = north_km(position, areas)
+    if side != "train":
+        lo, hi = areas[f"{side}_km"]
+        return (km >= lo) & (km < hi)
+    allowed = np.ones(len(position), dtype=bool)
+    for lo, hi in (areas["val_km"], areas["test_km"]):
+        allowed &= (km < lo - areas["buffer_km"]) | (km >= hi + areas["buffer_km"])
+    return allowed
+
+
 def road_overlap(query: np.ndarray, reference: np.ndarray, radius_m: float = 15.0) -> np.ndarray:
     """For each query position (N x 3, Earth frame): is any reference position within radius_m?
 

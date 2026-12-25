@@ -31,7 +31,7 @@ def main() -> None:
 
     seed_everything(0)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    data = PathDataset(args.data.expanduser(), load_manifest(args.split)["drives"]["train"])
+    data = PathDataset.from_split(args.data.expanduser(), load_manifest(args.split), "train")
     chosen = np.linspace(0, len(data) - 1, args.examples).astype(int)
     batch = default_collate([data[int(i)] for i in chosen])
     truth = batch["path"].numpy()
