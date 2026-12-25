@@ -12,7 +12,8 @@ v1 steers well on road it trained on and badly on road it didn't. It also gets s
 
 - measured on the validation side of `splits/geographic.json`: whole drives, on a 2 km stretch that no training drive comes within 300 m of
 - both errors are averages over the 3 s path, in metres, on moving frames, for the path the model is most confident in
-- lower is better, and the best epoch is chosen by it
+- lower is better
+- **the number that decides is the one `scripts/evaluate.py --split splits/geographic.json` reports.** It scores every 4th frame. The training log scores every 10th, and is only used to pick the best epoch within a run
 
 Why not plain average error: speed mistakes are about 20 times bigger than steering mistakes here, so steering would hardly count. In this score, halving either error helps equally. Both parts are always reported next to it.
 
@@ -20,7 +21,16 @@ Why not plain average error: speed mistakes are about 20 times bigger than steer
 
 **Also reported, never used to choose:** sideways error on sharp curves of the new road, average error, and the same scores on the original validation drives.
 
-**The test side is not looked at** until one final model is chosen. Then it is scored once.
+**The test side is not looked at** until one final model is chosen. Then it is scored once, with the path-picking rule (most confident or safest) that validation chose for that model.
+
+## Changes made after the first run had started
+
+Written down on 25 December 2026 at about 4 AM. The only new result known by then was the training log of `m1-motion-geo`, which looked promising.
+
+- **The first `m1-motion-geo` run chose its best epoch by average error, not by the score above.** Its weights can't be compared fairly with the later runs. It is repeated from the current code as `m1b-motion-geo`, and only the repeat counts.
+- **The set of examples became slightly smaller.** Every model now needs 18 dropped-frame-free frames of past instead of 16, whether it uses the extra two or not, so that all runs are scored on the same examples. That removes 1,310 of 649,281 examples (0.2%) in chunks 1-3. Scores from before this change, v1's included, have to be measured again before they are compared.
+- **All weights are kept**, one file per epoch, so that the choice of epoch can be checked later.
+- **When more chunks are added,** the held-out stretches and every held-out drive stay where they are. New held-out drives come only from the new chunks.
 
 ## Why frame pairs
 
@@ -39,9 +49,9 @@ The first network had learned what the place looks like, not how fast the car wa
 | # | Run | Changes | Question |
 | --- | --- | --- | --- |
 | 1 | `v2-newroads` | v1's settings, geographic split | How bad is v1's design on new road? The control. |
-| 2 | `m1-motion-geo` | frame pairs, speed estimate, playback speed | Does seeing motion fix speed on new road? |
+| 2 | `m1b-motion-geo` | frame pairs, speed estimate, playback speed | Does seeing motion fix speed on new road? |
 | 3 | `r1-robust-geo` | run 2 + strong augmentation, flips, averaged weights, dropout | Does spoiling the "I know this place" clues fix steering on new road? |
-| 4 | `r1-robust-all` | run 3 on all 10 chunks | Do more days on the same road help on a new one? |
+| 4 | `r1-robust-all` | run 3 on all cached chunks, scored on the same `splits/geographic.json` validation side | Do more days on the same road help on a new one? |
 | 5 | winner, `--seed 1` | nothing else | How much of the difference was luck? |
 | 6 | winner, `--backbone regnet_y_400mf` | another pretrained network | Is the backbone the limit? |
 | 7 | winner, 40 epochs | longer training | Is it still learning at 20? Only if run 3 or 4 was still improving at the end. |
