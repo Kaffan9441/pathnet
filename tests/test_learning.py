@@ -58,6 +58,17 @@ def test_uncached_segments_are_left_out(tmp_path):
     assert len(PathDataset(tmp_path, ["car|a"]).segments) == 1
 
 
+def test_open_files_are_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr("pathnet.dataset.MAX_OPEN", 2)
+    for name in "012":
+        make_segment(tmp_path, "car|a", name)
+    data = PathDataset(tmp_path, ["car|a"])
+    for i in (0, 50, 100, 1):  # segments 0, 1, 2, 0
+        assert data.frames(i)[-1, 0, 0, 0] == data.columns["frame"][i]
+        assert len(data._open) <= 2
+    assert list(data._open) == [2, 0]
+
+
 def test_epoch_sampler_covers_everything_then_reshuffles():
     sampler = EpochSampler(10, 4)
     epochs = []

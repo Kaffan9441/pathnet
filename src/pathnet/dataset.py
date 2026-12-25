@@ -5,6 +5,7 @@ RAM. One example reads five 98 KB frames from the disk (or from the system's fil
 """
 
 import logging
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,7 @@ from pathnet.preprocess import CACHE_NAME, cache_is_valid
 from pathnet.samples import HISTORY, find_segments, segment_samples
 
 log = logging.getLogger(__name__)
+MAX_OPEN = 64  # memory-mapped files each loader process keeps open
 FIELDS = ("path", "speed", "yaw_rate")
 
 
@@ -43,7 +45,7 @@ class PathDataset(Dataset):
         if no_cache:
             log.warning("%d segments have no valid cache and are left out", no_cache)
         self.columns = {k: np.concatenate(v) for k, v in columns.items()}
-        self._open: dict[int, np.ndarray] = {}  # filled separately in each loader process
+        self._open: OrderedDict[int, np.ndarray] = OrderedDict()  # filled separately in each loader process
 
     def __len__(self) -> int:
         return len(self.columns["frame"])
@@ -53,6 +55,9 @@ class PathDataset(Dataset):
         seg = int(self.columns["segment"][i])
         if seg not in self._open:
             self._open[seg] = np.load(self.segments[seg] / CACHE_NAME, mmap_mode="r")
+            if len(self._open) > MAX_OPEN:
+                self._open.popitem(last=False)  # close the one unused for longest
+        self._open.move_to_end(seg)
         now = int(self.columns["frame"][i])
         return np.stack([self._open[seg][now - back] for back in HISTORY])
 
